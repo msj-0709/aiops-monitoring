@@ -51,7 +51,10 @@ html, body, .stApp, [class*="st-"], button, input, textarea {{
 .ao-c > .h .t {{ font-size: 18px; font-weight: 700; color: {INK}; }}
 .ao-c > .h .d {{ font-size: 13px; color: {MUTED}; }}
 .ao-c > .b {{ padding: 10px 20px 16px; }}
-.ao-gap {{ height: 14px; }}
+.ao-gap {{ height: 18px; }}
+.ao-page {{ font-size: 24px; font-weight: 700; color: {INK}; margin: 6px 0 2px; }}
+.ao-page-sub {{ font-size: 14px; color: {MUTED}; margin-bottom: 14px; }}
+.ao-brand {{ font-size: 17px; font-weight: 700; color: {INK}; padding: 4px 0 10px; }}
 
 /* 키-값 요약 */
 .ao-kv {{ display: grid; grid-template-columns: repeat(4, 1fr); }}
@@ -71,7 +74,7 @@ html, body, .stApp, [class*="st-"], button, input, textarea {{
 /* 표 */
 .ao-table {{ width: 100%; border-collapse: collapse; font-size: 14px; color: {INK}; }}
 .ao-table th {{ text-align: left; font-weight: 700; color: {INK}; padding: 8px 14px; border-bottom: 1px solid {LINE}; white-space: nowrap; }}
-.ao-table td {{ text-align: left; padding: 8px 14px; border-bottom: 1px solid {DIVIDER}; vertical-align: middle; }}
+.ao-table td {{ text-align: left; padding: 10px 14px; border-bottom: 1px solid {DIVIDER}; vertical-align: middle; }}
 .ao-table th:first-child, .ao-table td:first-child {{ padding-left: 0; }}
 .ao-table tr:last-child td {{ border-bottom: none; }}
 .ao-table .num {{ text-align: right; }}
@@ -185,11 +188,11 @@ def current_state(detected):
     return last, alarms
 
 
-def summary(detected, events, criteria):
+def summary(detected, events, criteria, open_count=None):
     last, alarms = current_state(detected)
     items = [("경보 상태", f'<div class="v{" alarm" if alarms else ""}">{len(alarms)}</div>'),
              ("정상", f'<div class="v">{len(last) - len(alarms)}</div>'),
-             ("탐지된 이상 구간", f'<div class="v">{len(events)}</div>'),
+             ("처리할 경보" if open_count is not None else "탐지된 이상 구간", f'<div class="v">{len(events) if open_count is None else open_count}</div>'),
              ("탐지 기준", f'<div style="font-weight:700;padding-top:6px">{escape(criteria)}</div>')]
     body = '<div class="ao-kv">' + "".join(f'<div><div class="k">{k}</div>{v}</div>' for k, v in items) + "</div>"
     return container("요약", body)
@@ -208,14 +211,14 @@ def _sparkline(values, upper):
             f'<polyline points="{points}" fill="none" stroke="{BLUE}" stroke-width="1.5"/></svg>')
 
 
-def service_table(detected, metrics, selected=None, points=60, muted=()):
+def service_table(detected, metrics, selected=None, points=60, muted=(), compact=False):
     """서비스 목록 표: 상태, 지표별 현재 값과 상한, 최근 추이."""
     last, alarms = current_state(detected)
     main = "memory_usage" if "memory_usage" in metrics else metrics[0]
     head = "<tr><th>서비스</th><th>상태</th>"
     for m in metrics:
         label = METRIC_LABELS.get(m, m)
-        head += f'<th class="num">{label}</th><th class="num">{label} 상한</th>'
+        head += f'<th class="num">{label}</th>' + ("" if compact else f'<th class="num">{label} 상한</th>')
     head += f"<th>{METRIC_LABELS.get(main, main)} 최근 추이</th></tr>"
     rows = []
     for service, row in last.iterrows():
@@ -224,12 +227,12 @@ def service_table(detected, metrics, selected=None, points=60, muted=()):
         cells = f'<td class="name">{escape(str(service))}</td><td>{state}</td>'
         for m in metrics:
             over = ' over' if bool(row[f"over_{m}"]) and alarm else ""
-            cells += f'<td class="num{over}">{pct(row[m])}</td><td class="num mut">{pct(row[f"upper_{m}"])}</td>'
+            cells += f'<td class="num{over}">{pct(row[m])}</td>' + ("" if compact else f'<td class="num mut">{pct(row[f"upper_{m}"])}</td>')
         recent = detected[detected["service"] == service].sort_values("time")[main].tail(points)
         cells += f"<td>{_sparkline(list(recent), float(row[f'upper_{main}']))}</td>"
         rows.append(f'<tr class="{"sel" if service == selected else ""}">{cells}</tr>')
     return container(f"서비스 ({len(last)})", f'<table class="ao-table">{head}{"".join(rows)}</table>',
-                     "지금 값이 평소 범위 상한을 넘으면 경보 상태입니다.")
+                     "지금 값이 평소 범위 상한을 넘으면 경보 상태입니다. 추이의 점선이 상한입니다.")
 
 
 def alarm_history(events, latest, gap_minutes, limit=8):
@@ -285,9 +288,12 @@ def k_table(comparison, k, footnote=""):
     return container("방식과 K값 비교", f'<table class="ao-table">{head1}{head2}{"".join(body)}</table>', footnote)
 
 
-def facts(event, context):
-    rows = [("서비스", escape(str(event["service"]))),
-            ("구간", f'{pd.Timestamp(event["start"]):%Y-%m-%d %H:%M} ~ {pd.Timestamp(event["end"]):%H:%M} ({int(event["points"])}개 시점)')]
+def facts(event, context, title="분석 대상", description="AI에 주는 수치입니다.", extra_rows=()):
+    rows = [("서비스", escape(str(event["service"])))]
+    if extra_rows:
+        rows += [(escape(str(k)), escape(str(v))) for k, v in extra_rows]
+    else:
+        rows.append(("구간", f'{pd.Timestamp(event["start"]):%Y-%m-%d %H:%M} ~ {pd.Timestamp(event["end"]):%H:%M} ({int(event["points"])}개 시점)'))
     for line in context["metric_lines"]:
         name, rest = line.split(":", 1)
         state = status("alarm", "기준 초과") if "기준 초과" in rest else status("ok", "기준 이내")
@@ -295,7 +301,7 @@ def facts(event, context):
     actual = event.get("actual_type")
     rows.append(("장애 기록", escape(actual) if isinstance(actual, str) else '<span style="color:%s">이 구간에는 기록된 장애가 없습니다</span>' % MUTED))
     body = "".join(f'<div class="ao-row"><div class="k">{k}</div><div>{v}</div></div>' for k, v in rows)
-    return container("분석 대상", body, "AI에 주는 수치입니다.")
+    return container(title, body, description)
 
 
 def log_table(logs, description=""):
@@ -360,3 +366,8 @@ def checks(citations, comparison, consistency):
         rows.append(line("ok" if consistency["consistent"] else "alarm", "반복 일관성",
                          f'{len(consistency["categories"])}회 반복한 1순위 분류: {escape(", ".join(consistency["categories"]))}'))
     return container("검증", "".join(rows), "이 설명을 믿을 수 있는지 확인한 결과입니다.")
+
+
+def page_title(title, subtitle=""):
+    sub = f'<div class="ao-page-sub">{escape(subtitle)}</div>' if subtitle else ""
+    return f'<div class="ao"><div class="ao-page">{escape(title)}</div>{sub}</div>'
