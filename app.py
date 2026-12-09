@@ -14,7 +14,7 @@ import detection as det
 import explain as ex
 import notify
 import ui
-from storage import METRIC_COLUMNS, get_store
+from storage import get_store
 
 st.set_page_config(page_title="서비스 모니터링", page_icon="📈", layout="wide")
 st.markdown(ui.CSS, unsafe_allow_html=True)
@@ -99,6 +99,36 @@ def service_settings():
         return {}
 
 
+DEFAULT_MAPPING = {"time": "time", "service": "service", "cpu_usage": "cpu_usage", "memory_usage": "memory_usage",
+                   "label": "is_anomaly", "unit": "ratio"}
+MAPPING_ROLES = [("time", "시각"), ("service", "서비스"), ("cpu_usage", "CPU 사용률"), ("memory_usage", "메모리 사용률")]
+
+
+@st.cache_data(ttl=5, show_spinner=False)
+def load_mapping():
+    """저장된 컬럼 매핑 (없으면 기본값). 컬럼 매핑 탭에서 바꿉니다."""
+    try:
+        saved = store().get_state("config").get("mapping", {})
+    except Exception:
+        saved = {}
+    return {**DEFAULT_MAPPING, **saved}
+
+
+def apply_mapping(raw, mapping, metrics):
+    """원본 표에 컬럼 매핑을 적용해 표준 형식(time, service, 지표, is_anomaly)으로 바꿈."""
+    scale = 100.0 if mapping.get("unit") == "percent" else 1.0
+    df = pd.DataFrame({"time": pd.to_datetime(raw[mapping["time"]], errors="coerce"),
+                       "service": raw[mapping["service"]].astype(str)})
+    for m in metrics:
+        df[m] = pd.to_numeric(raw[mapping[m]], errors="coerce") / scale
+    label = mapping.get("label")
+    if label and label in raw.columns:
+        df["is_anomaly"] = (pd.to_numeric(raw[label], errors="coerce").fillna(0) > 0).astype(int)
+    if "anomaly_type" in raw.columns:
+        df["anomaly_type"] = raw["anomaly_type"]
+    return df
+
+
 @st.cache_data(show_spinner=False)
 def sample_csv():
     """업로드 기능을 시험해 볼 예시 파일 (서비스 3개, 3일)."""
@@ -114,14 +144,7 @@ def read_stream(mapping, minutes, metrics, limit=8000):
     raw = store().fetch_metrics(limit=limit)
     if raw.empty:
         return pd.DataFrame()
-    df = pd.DataFrame({"time": pd.to_datetime(raw[mapping["time"]], errors="coerce"),
-                       "service": raw[mapping["service"]].astype(str)})
-    for m in metrics:
-        df[m] = pd.to_numeric(raw[mapping[m]], errors="coerce")
-    if "is_anomaly" in raw.columns:
-        df["is_anomaly"] = pd.to_numeric(raw["is_anomaly"], errors="coerce").fillna(0).astype(int)
-    if "anomaly_type" in raw.columns:
-        df["anomaly_type"] = raw["anomaly_type"]
+    df = apply_mapping(raw, mapping, metrics)
     df = df.dropna(subset=["time"])
     return det.aggregate(df, minutes, list(metrics))
 
@@ -210,12 +233,8 @@ min_points = st.sidebar.slider("알림으로 볼 최소 연속 시점 수", 1, 5
 st.sidebar.header("전처리")
 minutes = st.sidebar.selectbox("집계 단위", [1, 5, 10], format_func=lambda v: f"{v}분",
                                help="이 단위로 묶어 평균을 낸 뒤 탐지합니다. 기준도 같은 단위로 다시 계산합니다")
-with st.sidebar.expander("컬럼 매핑"):
-    st.caption("스트림 테이블의 어떤 컬럼을 시각, 서비스, 지표로 쓸지 고릅니다.")
-    stream_columns = METRIC_COLUMNS
-    mapping = {}
-    for field, title in [("time", "시각"), ("service", "서비스"), ("cpu_usage", "CPU"), ("memory_usage", "메모리")]:
-        mapping[field] = st.selectbox(title, stream_columns, index=stream_columns.index(field), key=f"map_{field}")
+mapping = load_mapping()
+st.sidebar.caption("들어오는 데이터의 컬럼을 맞추려면 '컬럼 매핑' 탭을 쓰세요.")
 
 st.sidebar.header("화면")
 refresh = st.sidebar.slider("새로고침 주기(초)", 1, 10, 2)
@@ -304,9 +323,9 @@ def top():
 
 
 top()
-(tab_live, tab_incident, tab_report, tab_logs, tab_period,
- tab_eval, tab_upload, tab_settings) = st.tabs(["실시간 모니터링", "경보 관리", "AI 원인 설명", "로그 탐색", "기간 요약",
-                                                "탐지 기준 평가", "데이터 업로드", "설정"])
+(tab_live, tab_incident, tab_report, tab_logs, tab_period, tab_eval,
+ tab_mapping, tab_upload, tab_settings) = st.tabs(["실시간 모니터링", "경보 관리", "AI 원인 설명", "로그 탐색", "기간 요약",
+                                                   "탐지 기준 평가", "컬럼 매핑", "데이터 업로드", "설정"])
 
 
 # ----------------------------------------------------------------------------
@@ -660,6 +679,115 @@ with tab_eval:
     one_day = evaluated[(evaluated["service"] == service) & (evaluated["time"].dt.date == day)]
     st.plotly_chart(make_chart(one_day, list(metrics), minutes, f"{service}, {day}"), key="eval_chart")
     html(ui.legend())
+
+
+# ----------------------------------------------------------------------------
+# 컬럼 매핑: 들어오는 데이터의 어떤 컬럼을 시각, 서비스, 지표로 쓸지 정함
+# ----------------------------------------------------------------------------
+def check_mapping(raw, chosen):
+    """고른 컬럼이 역할에 맞게 읽히는지 점검한 표."""
+    rows = []
+    scale = 100.0 if chosen["unit"] == "percent" else 1.0
+    for role, title in MAPPING_ROLES + [("label", "정답 라벨")]:
+        column = chosen.get(role)
+        if not column:
+            rows.append({"역할": title, "고른 컬럼": "(없음)", "예시 값": "–", "점검": ui.status("na", "쓰지 않음")})
+            continue
+        values = raw[column]
+        example = ", ".join(str(v)[:19] for v in values.dropna().head(2)) or "–"
+        if role == "time":
+            parsed = pd.to_datetime(values, errors="coerce")
+            ok = parsed.notna().mean()
+            verdict = ui.status("ok", f"시각으로 읽음 ({ok:.0%})") if ok >= 0.99 else ui.status("alarm", f"시각으로 읽히지 않는 값 {1 - ok:.0%}")
+        elif role == "service":
+            count = values.astype(str).nunique()
+            verdict = ui.status("ok", f"서비스 {count}개") if count <= 200 else ui.status("alarm", f"값이 {count}종류라 서비스 이름이 아닐 수 있음")
+        elif role == "label":
+            numbers = pd.to_numeric(values, errors="coerce")
+            ok = numbers.dropna().isin([0, 1]).all() and numbers.notna().all()
+            verdict = ui.status("ok", f"0/1로 읽음 (1이 {int((numbers > 0).sum())}행)") if ok else ui.status("alarm", "0과 1이 아닌 값이 있음")
+        else:
+            numbers = pd.to_numeric(values, errors="coerce") / scale
+            ok = numbers.notna().mean()
+            if ok < 0.99:
+                verdict = ui.status("alarm", f"숫자로 읽히지 않는 값 {1 - ok:.0%}")
+            elif numbers.max() > 1.5:
+                verdict = ui.status("alarm", f"값이 최대 {numbers.max():,.1f}. 단위를 퍼센트로 바꿔 보세요")
+            else:
+                verdict = ui.status("ok", f"{numbers.min():.1%} ~ {numbers.max():.1%}")
+        rows.append({"역할": title, "고른 컬럼": column, "예시 값": example, "점검": verdict})
+    return pd.DataFrame(rows)
+
+
+with tab_mapping:
+    html(ui.note("저장소에 들어오는 원본 데이터의 어떤 컬럼을 시각, 서비스, 지표로 쓸지 정합니다. "
+                 "저장하면 실시간 모니터링, 경보 관리, AI 원인 설명에 바로 적용됩니다."))
+    try:
+        raw_sample = store().fetch_metrics(limit=300)
+    except Exception as error:
+        raw_sample = pd.DataFrame()
+        st.error(f"원본 데이터를 읽지 못했습니다: {error}")
+    if raw_sample.empty:
+        st.info("아직 들어온 데이터가 없습니다. producer.py가 데이터를 넣기 시작하면 원본 컬럼이 여기에 나타납니다.")
+    else:
+        raw_columns = list(raw_sample.columns)
+        preview = raw_sample.tail(5).astype(str)
+        html(ui.data_table(f"원본 데이터 (컬럼 {len(raw_columns)}개)", preview, "가장 최근에 들어온 5행을 받은 그대로 보여줍니다."))
+        html(ui.gap())
+
+        def pick(column, title, role, optional=False):
+            options = (["(없음)"] if optional else []) + raw_columns
+            current = mapping.get(role) or "(없음)"
+            index = options.index(current) if current in options else 0
+            value = column.selectbox(title, options, index=index, key=f"mapping_{role}")
+            return None if value == "(없음)" else value
+
+        row1 = st.columns(4)
+        chosen = {role: pick(row1[i], title, role) for i, (role, title) in enumerate(MAPPING_ROLES)}
+        row2 = st.columns(4)
+        chosen["label"] = pick(row2[0], "정답 라벨 (없으면 비움)", "label", optional=True)
+        units = ["ratio", "percent"]
+        chosen["unit"] = row2[1].selectbox("지표 값의 단위", units, index=units.index(mapping.get("unit", "ratio")), key="mapping_unit",
+                                           format_func={"ratio": "비율 (0 ~ 1)", "percent": "퍼센트 (0 ~ 100)"}.get)
+
+        used = [chosen[role] for role, _ in MAPPING_ROLES]
+        duplicated = sorted({c for c in used if used.count(c) > 1})
+        if duplicated:
+            st.warning("같은 컬럼을 두 역할에 골랐습니다: " + ", ".join(duplicated))
+        checked = check_mapping(raw_sample, chosen)
+        problems = sum('ao-st alarm' in str(v) for v in checked["점검"])
+        html(ui.data_table("매핑 점검", checked, f"최근 {len(raw_sample)}행으로 각 컬럼이 역할에 맞게 읽히는지 확인했습니다.", wrap=("점검",)))
+        html(ui.gap())
+        try:
+            mapped = apply_mapping(raw_sample, chosen, ALL_METRICS).tail(5)
+            shown = pd.DataFrame({"시각": mapped["time"].astype(str), "서비스": mapped["service"],
+                                  "CPU 사용률": mapped["cpu_usage"].map(ui.pct), "메모리 사용률": mapped["memory_usage"].map(ui.pct)})
+            if "is_anomaly" in mapped.columns:
+                shown["정답 라벨"] = mapped["is_anomaly"]
+            html(ui.data_table("매핑 결과 미리보기", shown, "이 형식으로 바뀐 뒤 집계와 탐지에 쓰입니다.",
+                               numeric=("CPU 사용률", "메모리 사용률", "정답 라벨")))
+        except Exception as error:
+            st.error(f"이 매핑으로는 데이터를 읽을 수 없습니다: {error}")
+
+        changed = any(chosen.get(key) != mapping.get(key) for key in DEFAULT_MAPPING)
+        save_col, reset_col, _ = st.columns([1, 1, 4])
+        if save_col.button("매핑 저장", type="primary", key="mapping_save", disabled=bool(duplicated)):
+            try:
+                store().put_state("config", "mapping", chosen)
+                load_mapping.clear()
+                st.success("컬럼 매핑을 저장했습니다." + (f" 점검에서 확인이 필요한 항목이 {problems}개 있습니다." if problems else ""))
+                st.rerun()
+            except Exception as error:
+                st.error(f"저장하지 못했습니다: {error}")
+        if reset_col.button("기본값으로 되돌리기", key="mapping_reset"):
+            try:
+                store().put_state("config", "mapping", DEFAULT_MAPPING)
+                load_mapping.clear()
+                st.rerun()
+            except Exception as error:
+                st.error(f"되돌리지 못했습니다: {error}")
+        if changed:
+            st.caption("바꾼 내용이 아직 저장되지 않았습니다.")
 
 
 # ----------------------------------------------------------------------------
