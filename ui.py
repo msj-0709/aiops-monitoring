@@ -100,6 +100,14 @@ html, body, .stApp, [class*="st-"], button, input, textarea {{
 .ao-g.over .bar {{ background: {RED}; }}
 .ao-g .lim {{ position: absolute; top: -4px; bottom: -4px; width: 2px; background: {INK}; }}
 .ao-use svg.spark {{ width: 96px; height: 24px; flex: none; }}
+.ao-big {{ font-size: 44px; font-weight: 700; line-height: 1.1; color: {INK}; }}
+.ao-big.over {{ color: {RED}; }}
+.ao-g.wide {{ width: 100%; height: 14px; border-radius: 7px; margin: 12px 0 8px; }}
+.ao-g.wide .bar {{ border-radius: 7px; }}
+.ao-g.wide .lim {{ top: -5px; bottom: -5px; width: 3px; }}
+.ao-svc {{ display: flex; align-items: center; gap: 16px; margin: 4px 0 14px; }}
+.ao-svc .nm {{ font-size: 28px; font-weight: 700; color: {INK}; }}
+.ao-svc .st {{ font-size: 15px; }}
 
 /* 전체 서비스 작은 그래프 */
 .ao-grid {{ display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px 18px; }}
@@ -429,3 +437,23 @@ def checks(citations, comparison, consistency):
 def page_title(title, subtitle=""):
     sub = f'<div class="ao-page-sub">{escape(subtitle)}</div>' if subtitle else ""
     return f'<div class="ao"><div class="ao-page">{escape(title)}</div>{sub}</div>'
+
+
+def service_heading(service, state_html, subtitle=""):
+    """서비스 상세 쪽의 머리말: 서비스 이름과 지금 상태."""
+    sub = f'<div class="ao-page-sub">{escape(subtitle)}</div>' if subtitle else ""
+    return f'<div class="ao"><div class="ao-svc"><div class="nm">{escape(str(service))}</div><div class="st">{state_html}</div></div>{sub}</div>'
+
+
+def gauge_card(title, value, upper, center, over):
+    """지표 하나의 지금 값을 크게: 숫자, 막대(세로선이 상한), 평소 수준."""
+    if pd.isna(value):
+        return container(title, '<div class="ao-empty">아직 값이 없습니다.</div>')
+    width = max(0.0, min(float(value), 1.0)) * 100
+    limit = max(0.0, min(float(upper), 1.0)) * 100
+    cls = " over" if over else ""
+    gap_text = f"상한보다 {pct(value - upper)}p 높습니다" if over else f"상한까지 {pct(upper - value)}p 남았습니다"
+    body = (f'<div class="ao-big{cls}">{pct(value)}</div>'
+            f'<div class="ao-g wide{cls}"><div class="bar" style="width:{width:.1f}%"></div><div class="lim" style="left:{limit:.1f}%"></div></div>'
+            f'<div class="ao-note">평소 중심 {pct(center)}, 상한 {pct(upper)}. {gap_text.replace("%p", "%p")}</div>')
+    return container(title, body)

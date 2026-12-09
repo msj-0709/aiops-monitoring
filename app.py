@@ -3,7 +3,7 @@
 실행:  streamlit run app.py
 데이터: 별도 프로세스 producer.py가 저장소(SQLite 또는 Supabase)에 흘려보내는 스트림을 주기적으로 조회합니다.
 
-화면은 왼쪽 메뉴의 다섯 쪽입니다: 대시보드, 경보, 로그, 리포트, 설정.
+화면은 왼쪽 메뉴의 여섯 쪽입니다: 대시보드(전체), 서비스(하나를 깊게), 경보, 로그, 리포트, 설정.
 경보 하나를 고르면 그래프, 처리, 원인 분석, 관련 로그를 한 화면에서 봅니다.
 """
 import os
@@ -329,14 +329,23 @@ def dashboard_live():
     states = incident_states()
     open_count = sum(states.get(event_id(e), {}).get("status", "열림") == "열림" for _, e in events.iterrows())
     muted = [s for s, v in service_settings().items() if v.get("muted")]
-    services = sorted(detected["service"].unique())
-    default_service = events.iloc[0]["service"] if len(events) else services[0]
-    selected = st.session_state.get("live_service")
-    selected = selected if selected in services else default_service
+    html(ui.topbar(latest, store().name, window) + ui.gap() + ui.summary(detected, events, criteria_text, open_count))
 
-    html(ui.topbar(latest, store().name, window) + ui.gap()
-         + ui.summary(detected, events, criteria_text, open_count) + ui.gap()
-         + ui.service_table(detected, list(metrics), selected, muted=muted))
+    # 전체 추이: 시점마다 평소 범위를 넘은 서비스가 몇 개였는지
+    recent = detected[detected["time"] >= latest - pd.Timedelta(minutes=window)]
+    over_count = recent.groupby("time")["pred"].sum()
+    trend_col, history_col = st.columns([5, 3])
+    with trend_col:
+        trend = go.Figure(go.Bar(x=list(over_count.index), y=over_count.values, marker_color=ui.RED,
+                                 hovertemplate="%{x|%m-%d %H:%M}<br>%{y}개 서비스<extra></extra>"))
+        style_chart(trend, "평소 범위를 넘은 서비스 수", 300)
+        trend.update_yaxes(dtick=1, rangemode="tozero")
+        trend.update_layout(bargap=0)
+        st.plotly_chart(trend, key="fleet_trend")
+    with history_col:
+        html(ui.alarm_history(events, latest, gap_minutes, limit=4))
+
+    html(ui.service_table(detected, list(metrics), None, muted=muted))
 
     # 모든 서비스를 한꺼번에: 지표 하나를 골라 작은 그래프로
     order = [m for m in ["memory_usage", "cpu_usage"] if m in metrics]
@@ -345,16 +354,91 @@ def dashboard_live():
         shown_metric = st.radio("한꺼번에 볼 지표", order, format_func=lambda m: METRIC_LABELS[m], horizontal=True, key="dash_metric")
     html(ui.metric_grid(detected, shown_metric, window))
 
-    # 서비스 하나를 크게
-    st.caption("서비스 하나를 크게 보려면 아래에서 고르세요. CPU와 메모리를 같은 시간축으로 나란히 보여줍니다.")
-    service = pick_service(services, default_service, "live_service")
-    recent = detected[(detected["service"] == service) & (detected["time"] >= latest - pd.Timedelta(minutes=window))]
-    st.plotly_chart(make_chart(recent, list(metrics), minutes, service), key="live_chart")
-    html(ui.legend())
-
 
 def page_dashboard():
     dashboard_live()
+    # 서비스 하나를 자세히 보려면 '서비스' 쪽으로 이동
+    pick_col, go_col, _ = st.columns([3, 2, 4])
+    target = pick_col.selectbox("자세히 볼 서비스", sorted(center.index), key="dash_target", label_visibility="collapsed")
+    if go_col.button("이 서비스 자세히 보기", key="dash_go"):
+        st.session_state["detail_service"] = target
+        if "서비스" in PAGE_OBJECTS and hasattr(st, "switch_page"):
+            st.switch_page(PAGE_OBJECTS["서비스"])
+        else:
+            st.info("왼쪽 메뉴에서 '서비스'를 눌러 주세요.")
+
+
+# ----------------------------------------------------------------------------
+# 서비스: 서비스 하나를 깊게
+# ----------------------------------------------------------------------------
+RANGES = {"1시간": 60, "3시간": 180, "6시간": 360, "12시간": 720}
+
+
+@st.fragment(run_every=f"{refresh}s")
+def service_live():
+    service = st.session_state.get("detail_service")
+    span = RANGES.get(st.session_state.get("detail_range", "3시간"), 180)
+    try:
+        detected, events = detect_stream()
+    except Exception as error:
+        st.error(f"데이터를 읽지 못했습니다: {error}")
+        return
+    mine = detected[detected["service"] == service] if not detected.empty else detected
+    if mine.empty:
+        html(ui.service_heading(service, ui.status("na", "데이터 없음")))
+        st.info("이 서비스의 데이터가 아직 들어오지 않았습니다. producer.py가 데이터를 넣기 시작하면 채워집니다.")
+        return
+
+    latest = detected["time"].max()
+    mine = mine.sort_values("time")
+    last = mine.iloc[-1]
+    setting = service_settings().get(service, {})
+    alarm = bool(last["pred"]) and last["time"] == latest
+    state = ui.status("na", "알림 끔") if setting.get("muted") else (ui.status("alarm", "경보 상태") if alarm else ui.status("ok", "정상"))
+    own_k = setting.get("k") or k
+    html(ui.service_heading(service, state, f"데이터 시각 {latest:%Y-%m-%d %H:%M} UTC. 이 서비스의 기준: {det.METHOD_NAMES[method]}, K={own_k:g}"
+                                            + (" (이 서비스만 따로 정함)" if setting.get("k") else "") + "."))
+
+    # 지금 값
+    cards = st.columns(len(metrics))
+    for column, m in zip(cards, metrics):
+        with column:
+            html(ui.gauge_card(f"{METRIC_LABELS[m]} 지금", last[m], last[f"upper_{m}"], center[m].get(service, float("nan")), bool(last[f"over_{m}"])))
+
+    # 지표마다 큰 그래프 하나씩
+    shown = mine[mine["time"] >= latest - pd.Timedelta(minutes=span)]
+    left, right = st.columns([5, 3])
+    with left:
+        for m in metrics:
+            st.plotly_chart(make_chart(shown, [m], minutes, METRIC_LABELS[m]), key=f"detail_chart_{m}")
+        html(ui.legend())
+    with right:
+        states = incident_states()
+        own_events = events[events["service"] == service] if len(events) else events
+        alarm_rows = pd.DataFrame([{
+            "시작": f"{e['start']:%m-%d %H:%M}", "지속": f"{int(e['points']) * minutes}분",
+            "내용": f"{ui.METRIC_LABELS.get(e['peak_metric'], e['peak_metric'])} {ui.pct(e['peak_value'])}",
+            "처리": ui.status(STATE_KIND[states.get(event_id(e), {}).get('status', '열림')], states.get(event_id(e), {}).get("status", "열림")),
+        } for _, e in own_events.head(8).iterrows()])
+        html(ui.data_table(f"이 서비스의 경보 ({len(own_events)})", alarm_rows, "처리와 원인 분석은 '경보' 메뉴에서 합니다.",
+                           empty="이 서비스에서 탐지된 경보가 없습니다."))
+        try:
+            logs = store().fetch_logs(latest - pd.Timedelta(minutes=span), latest + pd.Timedelta(minutes=1), limit=3000)
+            logs = logs[logs["service"] == service].sort_values("time", ascending=False).head(8)
+        except Exception:
+            logs = pd.DataFrame(columns=["time", "level", "content"])
+        log_rows = pd.DataFrame({"시각": pd.to_datetime(logs["time"]).dt.strftime("%H:%M:%S"), "수준": logs["level"], "내용": logs["content"]})
+        html(ui.gap() + ui.data_table("이 서비스의 최근 로그", log_rows, wrap=("내용",), empty="이 구간에 이 서비스의 로그가 없습니다."))
+
+
+def page_service():
+    services = sorted(center.index)
+    if st.session_state.get("detail_service") not in services:
+        st.session_state["detail_service"] = services[0]
+    pick_col, range_col = st.columns([3, 4])
+    pick_col.selectbox("서비스", services, key="detail_service")
+    range_col.radio("그래프 구간", list(RANGES), index=1, horizontal=True, key="detail_range")
+    service_live()
 
 
 # ----------------------------------------------------------------------------
@@ -964,13 +1048,16 @@ Supabase를 쓰는 경우 producer를 실행하는 컴퓨터에도 `SUPABASE_URL
 # ----------------------------------------------------------------------------
 # 왼쪽 메뉴
 # ----------------------------------------------------------------------------
-PAGES = [("대시보드", page_dashboard, ":material/dashboard:"), ("경보", page_alarms, ":material/notifications:"),
+PAGES = [("대시보드", page_dashboard, ":material/dashboard:"), ("서비스", page_service, ":material/dns:"),
+         ("경보", page_alarms, ":material/notifications:"),
          ("로그", page_logs, ":material/list_alt:"), ("리포트", page_reports, ":material/bar_chart:"),
          ("설정", page_settings, ":material/settings:")]
 
+PAGE_OBJECTS = {}
 if hasattr(st, "navigation") and hasattr(st, "Page"):
-    navigation = st.navigation([st.Page(function, title=title, icon=icon, default=(i == 0))
-                                for i, (title, function, icon) in enumerate(PAGES)])
+    for i, (title, function, icon) in enumerate(PAGES):
+        PAGE_OBJECTS[title] = st.Page(function, title=title, icon=icon, default=(i == 0))
+    navigation = st.navigation(list(PAGE_OBJECTS.values()))
     navigation.run()
 else:
     st.sidebar.markdown("**MicroSS 모니터링**")
