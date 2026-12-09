@@ -17,6 +17,7 @@ from plotly.subplots import make_subplots
 import detection as det
 import explain as ex
 import notify
+import report_docx
 import ui
 from storage import get_store
 
@@ -29,6 +30,7 @@ FONT = "'Open Sans', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', san
 INCIDENT_STATES = ["열림", "확인함", "해결됨"]
 STATE_KIND = {"열림": "alarm", "확인함": "na", "해결됨": "ok"}
 MAPPING_ROLES = [("time", "시각"), ("service", "서비스"), ("cpu_usage", "CPU 사용률"), ("memory_usage", "메모리 사용률")]
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 DEFAULTS = {
     "detection": {"method": "std", "k": 3.0, "metrics": ALL_METRICS, "minutes": 1, "min_points": 2},
     "display": {"refresh": 2, "window": 180},
@@ -444,8 +446,8 @@ def page_service():
 # ----------------------------------------------------------------------------
 # 경보: 목록에서 하나를 고르면 그래프, 처리, 원인 분석, 로그를 한 화면에서
 # ----------------------------------------------------------------------------
-def show_report(result, context, logs, event):
-    """레포트와 검증 결과를 그리고, 내려받을 마크다운을 돌려줌."""
+def show_report(result, context, logs, event, record):
+    """레포트와 검증 결과를 그리고, 이력에 저장할 내용(마크다운, Word 보고서용 자료)을 돌려줌."""
     if result["errors"]:
         st.error("AI 응답을 처리하지 못한 실행이 있습니다: " + " / ".join(result["errors"]))
     if not result["reports"]:
@@ -460,19 +462,38 @@ def show_report(result, context, logs, event):
         consistency_text = ("일치" if result["consistent"] else "불일치") + f" (실행별 1순위 분류: {', '.join(result['categories'])})"
     html(ui.report(report) + ui.gap() + ui.checks(citations, comparison, consistency))
     markdown = ex.report_to_markdown(context, report, logs, citations, comparison, consistency_text, criteria_text)
-    file_name = f"report_{event['service']}_{pd.Timestamp(event['start']):%Y%m%d_%H%M}.md"
-    st.download_button("레포트 파일로 저장", markdown, file_name=file_name, mime="text/markdown", key="report_download")
-    return markdown
+    payload = report_docx.make_payload(event, context, report, logs, citations, comparison, consistency_text, criteria_text, model,
+                                       problem_id(event), problem_title(event), severity(event), minutes, record)
+    file_name = f"원인분석보고서_{event['service']}_{pd.Timestamp(event['start']):%Y%m%d_%H%M}.docx"
+    try:
+        st.download_button("Word 보고서로 저장", report_docx.build_report_docx(payload), file_name=file_name, mime=DOCX_MIME,
+                           type="primary", key="report_download")
+    except Exception as error:
+        st.warning(f"Word 보고서를 만들지 못했습니다: {error}")
+    return {"markdown": markdown, "payload": payload}
 
 
-def save_report(event, result, markdown):
-    """생성한 레포트를 이력에 저장."""
+def save_report(event, result, content):
+    """생성한 레포트를 이력에 저장 (다시 열거나 Word로 내려받을 수 있게)."""
     report = result["reports"][0]
     created = pd.Timestamp.now(tz="UTC")
     store().put_state("report", f"{event_id(event)}|{created:%Y%m%d%H%M%S}", {
         "created": created.isoformat(), "event": event_id(event), "service": event["service"], "start": str(event["start"]),
         "model": model, "category": ex.top_category(report), "insufficient": bool(report.get("insufficient_evidence")),
-        "cause": (report.get("cause_candidates") or [{}])[0].get("cause", ""), "markdown": markdown})
+        "cause": (report.get("cause_candidates") or [{}])[0].get("cause", ""),
+        "markdown": content["markdown"], "payload": content["payload"]})
+
+
+def saved_report_download(saved, key):
+    """이력에 저장된 레포트를 Word 보고서로 내려받는 버튼 (예전 형식이면 마크다운으로)."""
+    name = f"원인분석보고서_{saved.get('service', 'service')}_{str(saved.get('start', ''))[:16].replace('-', '').replace(':', '').replace(' ', '_')}"
+    if saved.get("payload"):
+        try:
+            st.download_button("Word 보고서로 저장", report_docx.build_report_docx(saved["payload"]), file_name=name + ".docx", mime=DOCX_MIME, key=key)
+            return
+        except Exception as error:
+            st.warning(f"Word 보고서를 만들지 못했습니다: {error}")
+    st.download_button("파일로 저장", saved.get("markdown", ""), file_name=name + ".md", mime="text/markdown", key=key + "_md")
 
 
 def page_alarms():
@@ -575,10 +596,10 @@ def page_alarms():
                     reports[chosen_id] = {"result": result, "saved": False}
             current = reports.get(chosen_id)
             if current:
-                markdown = show_report(current["result"], context, logs, event)
-                if markdown and not current["saved"]:
+                content = show_report(current["result"], context, logs, event, record)
+                if content and not current["saved"]:
                     try:
-                        save_report(event, current["result"], markdown)
+                        save_report(event, current["result"], content)
                         current["saved"] = True
                     except Exception as error:
                         st.warning(f"레포트 이력에 저장하지 못했습니다: {error}")
@@ -590,6 +611,7 @@ def page_alarms():
                 if earlier:
                     st.caption(f"이 경보로 만든 레포트가 {len(earlier)}건 있습니다. 가장 최근 것을 보여줍니다.")
                     st.markdown(earlier[-1].get("markdown", ""))
+                    saved_report_download(earlier[-1], "alarm_saved_download")
                 else:
                     html(ui.note(f"버튼을 누르면 이 경보의 수치와 같은 시간대의 로그 {len(logs)}건만 근거로 "
                                  "원인 후보, 판단 근거, 확신도, 권장 조치를 작성하고, 인용한 로그가 실제로 있는지 검증합니다."))
@@ -710,8 +732,7 @@ def page_reports():
                                   format_func=lambda key: f"{pd.Timestamp(saved_reports[key]['created']):%m-%d %H:%M}  {saved_reports[key].get('service', '')}")
             with st.expander("레포트 내용", expanded=True):
                 st.markdown(saved_reports[opened].get("markdown", ""))
-            st.download_button("이 레포트 파일로 저장", saved_reports[opened].get("markdown", ""),
-                               file_name=f"report_{saved_reports[opened].get('service', 'service')}.md", mime="text/markdown", key="report_history_download")
+            saved_report_download(saved_reports[opened], "report_history_download")
 
 
 # ----------------------------------------------------------------------------

@@ -12,6 +12,7 @@ GAIA MicroSS 데이터의 CPU·메모리 수치로 이상을 탐지하고, 같�
 | `explain.py` | 프롬프트 구성, OpenAI 호출, 로그 인용 검증, 레포트 작성 |
 | `ui.py` | 화면 조각(HTML)과 스타일 |
 | `notify.py` | 새 경보를 Slack 웹훅과 이메일로 전송 |
+| `report_docx.py` | 원인 분석 레포트를 Word 보고서 양식으로 작성 |
 | `storage.py` | 저장소. 기본은 로컬 SQLite, Supabase 키가 있으면 Supabase |
 | `data/` | 노트북에서 전처리한 메트릭(744,760행)과 로그(36,229행) |
 | `supabase_schema.sql` | Supabase 테이블 생성 SQL |
