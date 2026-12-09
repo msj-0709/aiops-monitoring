@@ -1,7 +1,9 @@
 // 서버(API)가 돌려주는 값의 형식
 
 export type Metric = string;
-export type StateKind = "alarm" | "ok" | "muted";
+export type StateKind = "alarm" | "ok" | "muted" | "learning";
+/** 평소 범위를 학습하는 중인 서버의 진행 상황 (분) */
+export interface Learning { have: number; need: number }
 export type IncidentStatus = "열림" | "확인함" | "해결됨";
 
 /** 그래프용 시계열: 컬럼 단위 배열. 지표마다 값, upper_지표, over_지표가 들어 있음 */
@@ -32,7 +34,7 @@ export interface Change { time: string; kind: "alarm" | "ok"; service: string; t
 export interface Overview {
   has_data: boolean; store: string; window: number; refresh: number; criteria: string; metrics: Metric[];
   latest?: string;
-  summary?: { alarm: number; ok: number; open: number };
+  summary?: { alarm: number; ok: number; learning: number; open: number };
   trend?: { time: string[]; count: number[] };
   changes?: Change[]; changes_total?: number;
   services?: ServiceRow[];
@@ -43,7 +45,7 @@ export interface Gauge { metric: Metric; value: number | null; upper: number | n
 export interface LogRow { time: string; service?: string; level: string; content: string; log_id?: string; count?: number }
 export interface ServiceDetail {
   has_data: boolean; service: string; metrics: Metric[]; minutes: number; criteria: string;
-  latest?: string; state?: StateKind; gauges?: Gauge[]; series?: Series;
+  latest?: string; state?: StateKind; gauges?: Gauge[]; series?: Series; learning?: Learning | null;
   alarms?: { id: string; start: string; minutes: number; metric: Metric; peak_value: number; status: IncidentStatus }[];
   alarms_total?: number; logs?: LogRow[];
 }
@@ -98,7 +100,7 @@ export interface Mapping {
 }
 export interface AIConfig { model: string; exclude_injection: boolean; pad_minutes: number; repeats: number }
 export interface Config {
-  detection: Detection; display: { refresh: number; window: number }; ai: AIConfig; mapping: Mapping; notify: { enabled: boolean };
+  detection: Detection; display: { refresh: number; window: number }; ai: AIConfig; mapping: Mapping; notify: { enabled: boolean }; baseline: { learn_minutes: number };
 }
 export interface ServiceSetting { k: number | null; muted: boolean }
 export interface SettingsData {
@@ -126,6 +128,11 @@ export interface MappingCheck {
 export interface Notifications {
   channels: { name: string; configured: boolean }[]; enabled: boolean; sent_total: number;
   sent: { service: string; start: string; results: { channel: string; result: string; ok: boolean }[] }[];
+}
+
+export interface IngestStatus {
+  enabled: boolean; learn_minutes: number;
+  sources: { service: string; last_time: string | null; learning: Learning | null; learned_from: string | null; learned_to: string | null; points: number | null }[];
 }
 
 export interface TrialInspect {

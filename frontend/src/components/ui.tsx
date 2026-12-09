@@ -21,8 +21,9 @@ export function Status({ kind, children }: { kind: "alarm" | "ok" | "na"; childr
   );
 }
 
-export function ServiceState({ state }: { state: "alarm" | "ok" | "muted" | undefined }) {
+export function ServiceState({ state }: { state: "alarm" | "ok" | "muted" | "learning" | undefined }) {
   if (state === "muted") return <Status kind="na">알림 끔</Status>;
+  if (state === "learning") return <Status kind="na">기준 학습 중</Status>;
   if (state === "alarm") return <Status kind="alarm">경보 상태</Status>;
   if (state === "ok") return <Status kind="ok">정상</Status>;
   return <Status kind="na">데이터 없음</Status>;
@@ -148,9 +149,9 @@ export function Usage({ value, upper, over, children }: { value: number | null; 
   return (
     <div className="use">
       <div className={`n ${over ? "over" : ""}`}>{pct(value)}</div>
-      <div className={`gauge ${over ? "over" : ""}`} title={`상한 ${pct(upper)}`}>
+      <div className={`gauge ${over ? "over" : ""}`} title={upper === null ? "평소 범위를 학습하는 중" : `상한 ${pct(upper)}`}>
         <div className="bar" style={{ width: `${clamp(value)}%` }} />
-        <div className="lim" style={{ left: `${clamp(upper)}%` }} />
+        {upper !== null && <div className="lim" style={{ left: `${clamp(upper)}%` }} />}
       </div>
       {children}
     </div>

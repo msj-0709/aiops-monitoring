@@ -15,7 +15,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api import alarms, monitoring, reports, settings
+from .api import alarms, ingest, monitoring, reports, settings
 from .config import FRONTEND_DIST, get_settings
 from .deps import get_container
 from .services.alarms import AnalysisError, NotFound
@@ -58,7 +58,7 @@ def create_app():
     app.add_middleware(GZipMiddleware, minimum_size=2000)  # 시계열 응답은 압축하면 10분의 1 이하로 줄어듦
     if env.cors_origins:  # 화면을 다른 주소에서 띄울 때만 필요
         app.add_middleware(CORSMiddleware, allow_origins=list(env.cors_origins), allow_methods=["*"], allow_headers=["*"])
-    for module in (monitoring, alarms, reports, settings):
+    for module in (monitoring, alarms, reports, settings, ingest):
         app.include_router(module.router, prefix="/api")
     app.add_exception_handler(NotFound, error(404))
     app.add_exception_handler(AnalysisError, error(400))

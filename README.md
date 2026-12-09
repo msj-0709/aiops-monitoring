@@ -4,7 +4,8 @@
 GAIA MicroSS 데이터를 `producer.py`가 실제 시간차를 두고 저장소에 흘려보내고, 서버가 그 저장소를 읽어 화면에 보여줍니다.
 
 ```
-producer.py ──▶ 저장소 (SQLite 또는 Supabase) ◀── FastAPI 서버 (backend) ◀── React 화면 (frontend)
+[시연]  producer.py ─────────────▶ 저장소 (SQLite 또는 Supabase) ◀── FastAPI 서버 ◀── React 화면
+[실제]  서버의 수집기(agent) ──▶ FastAPI 서버의 수신 API ──▶ 저장소
 ```
 
 ## 구조
@@ -14,6 +15,7 @@ producer.py ──▶ 저장소 (SQLite 또는 Supabase) ◀── FastAPI 서�
 | `backend/app/core/` | 분석 로직. 웹과 무관한 순수 파이썬 (탐지 `detection.py`, AI 설명 `explain.py`, Word 보고서 `report_docx.py`, 알림 `notify.py`) |
 | `backend/app/services/` | 화면에 필요한 값을 만드는 업무 로직 (모니터링, 경보, 리포트, 평가, 설정, 알림) |
 | `backend/app/api/` | HTTP 주소와 서비스를 잇는 얇은 층. 요청 형식은 `schemas.py` |
+| `agent/aiops_agent.py` | 리눅스 서버에 설치하는 수집기. CPU·메모리 사용률과 로그를 서버로 보냄 |
 | `backend/app/storage.py` | 저장소. SQLite와 Supabase가 같은 메서드를 제공하므로 다른 DB로 바꿀 때 이 파일만 고칩니다 |
 | `backend/app/deps.py` | 위 객체들을 조립하는 곳. 시험할 때 가짜 AI 응답을 끼워 넣는 지점 |
 | `backend/tests/` | 서비스 계층 시험 (`pytest backend/tests`) |
@@ -57,6 +59,29 @@ service_role 키는 노트북의 `.env`에만 두고 GitHub이나 Render에는 �
 Render 무료 서버는 15분 동안 요청이 없으면 잠들고, 다음 접속 때 깨어나는 데 1분쯤 걸립니다. 발표 전에 미리 한 번 열어 두세요.
 
 알림을 쓰려면 `SLACK_WEBHOOK_URL` 또는 `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, `ALERT_EMAIL_TO`를 환경변수에 넣습니다. 서버가 15초마다 새 경보를 확인해 한 번씩 보냅니다.
+
+## 실제 서버 붙이기
+
+과거 데이터 대신 실제 리눅스 서버의 값을 받을 수 있습니다.
+
+1. 모니터링 서버의 환경변수 `INGEST_TOKEN`에 추측하기 어려운 긴 값을 넣습니다 (예: `python -c "import secrets; print(secrets.token_urlsafe(32))"`).
+   Supabase를 쓴다면 서버가 데이터를 써야 하므로 `SUPABASE_SERVICE_KEY`도 서버 환경변수에 넣습니다. 이 키는 브라우저로 나가지 않습니다.
+2. 리눅스 서버에 `agent/aiops_agent.py` 하나를 복사하고 실행합니다. 파이썬 3.8 이상이면 추가 설치가 없습니다.
+
+```
+python3 aiops_agent.py --once --dry-run --log /var/log/syslog     # 보내지 않고 값만 확인
+export AIOPS_SERVER=https://<모니터링 서버 주소>
+export AIOPS_TOKEN=<INGEST_TOKEN과 같은 값>
+python3 aiops_agent.py --log /var/log/syslog
+```
+
+계속 켜 두려면 `agent/aiops-agent.service`를 참고해 systemd에 등록합니다.
+
+- 처음 보는 서버는 설정 > 데이터 수집에서 정한 시간(기본 60분) 동안 값을 지켜본 뒤, 그 서버의 값으로 평소 범위를 정하고 탐지를 시작합니다. 운영 환경이 바뀌면 같은 화면에서 다시 학습시킵니다.
+- 실제 서버에는 정답 라벨이 없으므로 성능 수치(Precision, Recall, F1)는 GAIA 데이터로만 계산합니다.
+- 로그의 수준은 줄 안의 단어(error, fail, warn 등)로 추정하고, 시각은 수집한 시각을 씁니다.
+- 과거 데이터 시연과 실제 수집을 같은 저장소에 섞으면 시각이 달라 화면이 어긋납니다. 바꿀 때는 저장소를 비웁니다.
+- 토큰은 서버 전체가 하나를 같이 씁니다. 서버마다 다른 토큰을 주고 회수하는 기능은 없습니다.
 
 ## 탐지 방식
 

@@ -48,6 +48,32 @@ class NotifySettings(BaseModel):
     enabled: bool = True
 
 
+class BaselineSettings(BaseModel):
+    learn_minutes: int = Field(default=60, ge=5, le=10080)
+
+
+class MetricRow(BaseModel):
+    time: str = Field(min_length=10, max_length=40)
+    service: str = Field(min_length=1, max_length=100)
+    cpu_usage: float = Field(ge=0.0, le=1.0)
+    memory_usage: float = Field(ge=0.0, le=1.0)
+
+
+class LogRow(BaseModel):
+    time: str = Field(min_length=10, max_length=40)
+    service: str = Field(min_length=1, max_length=100)
+    level: Literal["INFO", "WARNING", "ERROR"] = "INFO"
+    content: str = Field(max_length=4000)
+
+
+class MetricBatch(BaseModel):
+    rows: list[MetricRow] = Field(max_length=2000)
+
+
+class LogBatch(BaseModel):
+    rows: list[LogRow] = Field(max_length=2000)
+
+
 class ServiceSetting(BaseModel):
     k: float | None = Field(default=None, ge=1.0, le=8.0)
     muted: bool = False

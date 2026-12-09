@@ -62,7 +62,7 @@ export function Dashboard({ meta, onNewAlarm }: { meta: Meta; onNewAlarm: (text:
             <Panel title="요약">
               <KeyValues items={[
                 { label: "경보 상태", value: data.summary.alarm, tone: data.summary.alarm ? "alarm" : undefined },
-                { label: "정상", value: data.summary.ok },
+                { label: data.summary.learning ? `정상 (기준 학습 중 ${data.summary.learning})` : "정상", value: data.summary.ok },
                 { label: "처리할 경보", value: <a href={href("alarms")}>{data.summary.open}</a> },
                 { label: "탐지 기준", value: data.criteria, tone: "text" },
               ]} />
@@ -135,7 +135,7 @@ export function Dashboard({ meta, onNewAlarm }: { meta: Meta; onNewAlarm: (text:
                       </div>
                       <MiniChart times={service.points.time} values={service.points[shown] as (number | null)[]}
                                  over={service.points[`over_${shown}`] as boolean[]} upper={now.upper} start={start} end={end} />
-                      <div className="ax"><span>{fmt(start, "HH:mm")}</span><span>상한 {pct(now.upper)}</span><span>{fmt(end, "HH:mm")}</span></div>
+                      <div className="ax"><span>{fmt(start, "HH:mm")}</span><span>{now.upper === null ? "기준 학습 중" : `상한 ${pct(now.upper)}`}</span><span>{fmt(end, "HH:mm")}</span></div>
                     </a>
                   );
                 })}

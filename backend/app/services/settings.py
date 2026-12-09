@@ -12,6 +12,8 @@ DEFAULTS = {
     "mapping": {"time": "time", "service": "service", "cpu_usage": "cpu_usage", "memory_usage": "memory_usage",
                 "label": "is_anomaly", "unit": "ratio"},
     "notify": {"enabled": True},
+    # 과거 데이터에 없는 새 서버는 처음 learn_minutes분의 값으로 평소 범위를 정함
+    "baseline": {"learn_minutes": 60},
 }
 
 

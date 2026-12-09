@@ -34,6 +34,7 @@ class Settings:
     app_url: str
     cors_origins: tuple
     notify_interval: int
+    ingest_token: str | None
 
     @property
     def email_config(self):
@@ -55,4 +56,5 @@ def get_settings():
         smtp_host=env("SMTP_HOST") or None, smtp_port=int(env("SMTP_PORT", "465")),
         smtp_user=env("SMTP_USER") or None, smtp_password=env("SMTP_PASSWORD") or None,
         alert_email_to=env("ALERT_EMAIL_TO") or None,
-        app_url=env("APP_URL", ""), cors_origins=origins, notify_interval=int(env("NOTIFY_INTERVAL", "15")))
+        app_url=env("APP_URL", ""), cors_origins=origins, notify_interval=int(env("NOTIFY_INTERVAL", "15")),
+        ingest_token=env("INGEST_TOKEN") or None)

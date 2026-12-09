@@ -1,7 +1,7 @@
 """설정: 탐지 기준과 평가, 서비스별 기준, 컬럼 매핑, 알림과 AI, 내 데이터로 시험."""
 from fastapi import APIRouter, Depends
 
-from ..schemas import (AISettings, CsvText, DayRequest, DetectionSettings, DisplaySettings, MappingSettings,
+from ..schemas import (AISettings, BaselineSettings, CsvText, DayRequest, DetectionSettings, DisplaySettings, MappingSettings,
                        NotifySettings, ServiceSetting, TrialRequest)
 from ..services.settings import DEFAULTS
 from .common import Container, container, csv_file, to_detection
@@ -39,6 +39,11 @@ def save_ai(body: AISettings, c: Container = Depends(container)):
 @router.put("/settings/notify")
 def save_notify(body: NotifySettings, c: Container = Depends(container)):
     return c.settings.save("notify", body.model_dump())
+
+
+@router.put("/settings/baseline")
+def save_baseline(body: BaselineSettings, c: Container = Depends(container)):
+    return c.settings.save("baseline", body.model_dump())
 
 
 @router.put("/settings/mapping")

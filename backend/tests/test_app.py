@@ -85,3 +85,27 @@ def test_trial_and_mapping(app):
     assert check["problems"] == 0
     with pytest.raises(ValueError):
         app.evaluation.trial_inspect("한 줄뿐")
+
+
+def test_new_server_learns_its_own_baseline(tmp_path):
+    """과거 데이터에 없는 서버: 학습 시간 전에는 탐지하지 않고, 지나면 그 서버의 값으로 기준을 정해 탐지."""
+    import pandas as pd
+    store = SQLiteStore(str(tmp_path / "stream.db"))
+    app = build_container(store)
+    start = pd.Timestamp("2026-12-09 10:00")
+    row = lambda i, memory: {"time": (start + pd.Timedelta(minutes=i)).isoformat(), "service": "new-host",
+                             "cpu_usage": 0.10 + (i % 5) * 0.01, "memory_usage": memory + (i % 3) * 0.01}
+    store.insert_metrics([row(i, 0.40) for i in range(40)])
+    snap = app.monitoring.snapshot()
+    assert snap.learning == {"new-host": {"have": 39, "need": 60}} and snap.events.empty
+    assert as_json(app.monitoring.overview({}))["summary"]["learning"] == 1
+
+    store.insert_metrics([row(i, 0.40) for i in range(40, 70)] + [row(i, 0.80) for i in range(70, 74)])
+    app.monitoring._snapshots.clear()
+    snap = app.monitoring.snapshot()
+    assert not snap.learning and len(snap.events) == 1
+    assert snap.events.iloc[0]["peak_metric"] == "memory_usage"
+    assert "new-host" in app.monitoring.services() and "std" in app.monitoring.learned()["new-host"]
+
+    app.monitoring.relearn("new-host")
+    assert "new-host" in app.monitoring.snapshot().learning  # 다시 학습을 시작하면 그동안은 탐지하지 않음

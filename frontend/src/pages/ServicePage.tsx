@@ -10,7 +10,15 @@ const RANGES: [number, string][] = [[60, "1시간"], [180, "3시간"], [360, "6�
 
 /** 지표 하나의 지금 값을 크게: 숫자, 막대(세로선이 상한), 평소 수준 */
 function GaugeCard({ gauge, title }: { gauge: Gauge; title: string }) {
-  if (gauge.value === null || gauge.upper === null) return <Panel title={title}><div className="empty">아직 값이 없습니다.</div></Panel>;
+  if (gauge.value === null) return <Panel title={title}><div className="empty">아직 값이 없습니다.</div></Panel>;
+  if (gauge.upper === null) {
+    return (
+      <Panel title={title}>
+        <div className="big">{pct(gauge.value)}</div>
+        <div className="note">평소 범위를 학습하는 중이라 아직 상한이 없습니다.</div>
+      </Panel>
+    );
+  }
   const clamp = (v: number) => Math.max(0, Math.min(v, 1)) * 100;
   const gap = Math.abs(gauge.value - gauge.upper) * 100;
   return (
@@ -28,7 +36,8 @@ function GaugeCard({ gauge, title }: { gauge: Gauge; title: string }) {
 }
 
 export function ServicePage({ meta, name, range }: { meta: Meta; name?: string; range?: string }) {
-  const service = name && meta.services.includes(name) ? name : meta.services[0];
+  const service = name || meta.services[0];
+  const options = meta.services.includes(service) ? meta.services : [...meta.services, service];
   const minutes = RANGES.some(([m]) => String(m) === range) ? Number(range) : 180;
   const state = useLoad(() => api.service(service, minutes), [service, minutes], meta.display.refresh * 1000);
 
@@ -37,7 +46,7 @@ export function ServicePage({ meta, name, range }: { meta: Meta; name?: string; 
       <div className="row">
         <Field label="서비스">
           <select value={service} onChange={(e) => go("services", e.target.value, String(minutes))}>
-            {meta.services.map((s) => <option key={s}>{s}</option>)}
+            {options.map((s) => <option key={s}>{s}</option>)}
           </select>
         </Field>
         <Field label="그래프 구간">
@@ -61,6 +70,11 @@ export function ServicePage({ meta, name, range }: { meta: Meta; name?: string; 
                 <div className="svc-head"><h1>{service}</h1><ServiceState state={data.state} /></div>
                 <p className="page-sub">데이터 시각 {fmt(data.latest)} UTC. 이 서비스의 기준: {data.criteria}.</p>
               </header>
+              {data.learning && (
+                <Flash>
+                  새로 들어온 서버라 평소 범위를 학습하는 중입니다 ({data.learning.have}분 / {data.learning.need}분). 학습이 끝나면 상한이 생기고 탐지를 시작합니다.
+                </Flash>
+              )}
               <div className="cols c2">
                 {data.gauges!.map((gauge) => <GaugeCard key={gauge.metric} gauge={gauge} title={`${meta.metric_labels[gauge.metric] ?? gauge.metric} 지금`} />)}
               </div>

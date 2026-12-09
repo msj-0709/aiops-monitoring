@@ -11,6 +11,7 @@ from ..serialize import TTLCache, clean, series
 
 METRIC_LABELS = {"cpu_usage": "CPU 사용률", "memory_usage": "메모리 사용률"}
 SHORT_LABELS = {"cpu_usage": "CPU", "memory_usage": "메모리"}
+ALL_COLUMNS = ["cpu_usage", "memory_usage"]
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +83,7 @@ class Snapshot:
     center: pd.DataFrame
     spread: pd.DataFrame
     service_settings: dict
+    learning: dict = None  # 평소 범위를 아직 학습 중인 서비스: {서비스: {"have": 분, "need": 분}}
 
     @property
     def empty(self):
@@ -99,6 +101,8 @@ class Snapshot:
         """서비스의 지금 상태: muted(알림 끔), alarm(경보 상태), ok(정상)."""
         if service in self.muted:
             return "muted"
+        if service in (self.learning or {}):
+            return "learning"
         return "alarm" if bool(row["pred"]) and row["time"] == self.latest else "ok"
 
 
@@ -109,15 +113,66 @@ class MonitoringService:
         self._snapshots = TTLCache(2)
 
     def services(self):
+        """과거 데이터의 서비스와, 수집기로 새로 들어온 서버를 합친 목록."""
         d = self.settings.detection()
-        return sorted(baseline(d.minutes, d.method, d.metrics)[0].index)
+        known = set(baseline(d.minutes, d.method, d.metrics)[0].index)
+        snap = self.snapshot()
+        if not snap.empty:
+            known |= set(snap.detected["service"].unique())
+        return sorted(known)
+
+    def learned(self):
+        """새 서버에서 학습한 평소 범위: {서비스: {"std": {...}, "mad": {...}, "from", "to", "points"} 또는 {"pending": True, "since"}}"""
+        try:
+            return self.store.get_state("baseline")
+        except Exception:
+            return {}
+
+    def relearn(self, service):
+        """이 서버의 평소 범위를 지금부터 들어오는 값으로 다시 학습."""
+        snap = self.snapshot()
+        since = None if snap.empty else snap.latest.isoformat()
+        self.store.put_state("baseline", service, {"pending": True, "since": since})
+        self._snapshots.clear()
+
+    def _with_learned(self, stream, d, center, spread):
+        """과거 데이터에 없는 서비스의 평소 범위를 들어온 값에서 학습해 기준에 합침. (center, spread, 학습 중 목록) 반환."""
+        need = int(self.settings.load()["baseline"]["learn_minutes"])
+        saved = self.learned()
+        metrics = list(d.metrics)
+        learning, rows_center, rows_spread = {}, {}, {}
+        for service in sorted(set(stream["service"].unique()) - set(center.index) | {s for s in saved if s in set(stream["service"])}):
+            entry = saved.get(service) or {"pending": True, "since": None}
+            if entry.get("pending"):
+                data = stream[stream["service"] == service]
+                if entry.get("since"):
+                    data = data[data["time"] > pd.Timestamp(entry["since"])]
+                have = 0 if data.empty else int((data["time"].max() - data["time"].min()).total_seconds() // 60)
+                if have < need or len(data) < 5:
+                    learning[service] = {"have": have, "need": need}
+                    continue
+                first = data[data["time"] <= data["time"].min() + pd.Timedelta(minutes=need)]
+                entry = {"from": first["time"].min().isoformat(), "to": first["time"].max().isoformat(), "points": len(first)}
+                for method in det.METHOD_NAMES:
+                    c, s = det.make_baseline(first, method, ALL_COLUMNS)
+                    entry[method] = {"center": {m: float(c[m].iloc[0]) for m in ALL_COLUMNS}, "spread": {m: float(s[m].iloc[0]) for m in ALL_COLUMNS}}
+                try:
+                    self.store.put_state("baseline", service, entry)
+                except Exception:
+                    pass  # 저장하지 못해도 이번 조회에서는 계산한 기준을 씀
+            rows_center[service] = {m: entry[d.method]["center"][m] for m in metrics}
+            rows_spread[service] = {m: entry[d.method]["spread"][m] for m in metrics}
+        if rows_center:
+            center = pd.concat([center.drop(index=list(rows_center), errors="ignore"), pd.DataFrame.from_dict(rows_center, orient="index")])
+            spread = pd.concat([spread.drop(index=list(rows_spread), errors="ignore"), pd.DataFrame.from_dict(rows_spread, orient="index")])
+        return center, spread, learning
 
     def snapshot(self, limit=8000):
         """저장소에서 최근 스트림을 읽어 매핑, 집계, 탐지까지 적용. 2초 동안은 같은 결과를 재사용."""
         d = self.settings.detection()
         mapping = self.settings.load()["mapping"]
         service_settings = self.settings.services()
-        key = json.dumps([asdict(d), mapping, service_settings, limit], sort_keys=True, default=str)
+        key = json.dumps([asdict(d), mapping, service_settings, limit, self.settings.load()["baseline"]], sort_keys=True, default=str)
         return self._snapshots.get(key, lambda: self._build(d, mapping, service_settings, limit))
 
     def _build(self, d, mapping, service_settings, limit):
@@ -126,7 +181,8 @@ class MonitoringService:
         raw = self.store.fetch_metrics(limit=limit)
         if raw.empty:
             return Snapshot(pd.DataFrame(), pd.DataFrame(), d, center, spread, service_settings)
-        stream = det.aggregate(apply_mapping(raw, mapping, metrics).dropna(subset=["time"]), d.minutes, metrics)
+        stream = det.aggregate(apply_mapping(raw, mapping, ALL_COLUMNS).dropna(subset=["time"]), d.minutes, ALL_COLUMNS)
+        center, spread, learning = self._with_learned(stream, d, center, spread)
         k_by_service = {s: v["k"] for s, v in service_settings.items() if v.get("k")}
         muted = [s for s, v in service_settings.items() if v.get("muted")]
         detected = det.detect(stream, center, spread, d.k, metrics, k_by_service)
@@ -134,7 +190,7 @@ class MonitoringService:
         events = det.to_events(detected, metrics, d.gap_minutes)
         events = events[events["points"] >= d.min_points].reset_index(drop=True)
         events["id"] = [event_id(e) for _, e in events.iterrows()] if len(events) else []
-        return Snapshot(detected, events, d, center, spread, service_settings)
+        return Snapshot(detected, events, d, center, spread, service_settings, learning)
 
     # -- 대시보드 ------------------------------------------------------------
     def overview(self, incident_states):
@@ -159,11 +215,12 @@ class MonitoringService:
                          "points": {"time": points["time"], **{m: points[m].round(4) for m in d.metrics},
                                     **{f"over_{m}": points[f"over_{m}"] for m in d.metrics}}})
         alarms = sum(r["state"] == "alarm" for r in rows)
+        learning = sum(r["state"] == "learning" for r in rows)
         open_count = sum(incident_states.get(i, {}).get("status", "열림") == "열림" for i in events["id"]) if len(events) else 0
         over_count = recent.groupby("time")["pred"].sum()
         changes = self._state_changes(events, latest, d.gap_minutes)
         return clean({**base, "has_data": True, "latest": latest,
-                      "summary": {"alarm": alarms, "ok": len(rows) - alarms, "open": open_count},
+                      "summary": {"alarm": alarms, "ok": len(rows) - alarms - learning, "learning": learning, "open": open_count},
                       "trend": {"time": list(over_count.index), "count": over_count.astype(int).tolist()},
                       "changes": changes[:4], "changes_total": len(changes),
                       "services": rows,
@@ -210,6 +267,7 @@ class MonitoringService:
         except Exception:
             log_rows = []
         return clean({**base, "has_data": True, "latest": latest, "state": snap.state_of(service, last), "gauges": gauges,
+                      "learning": (snap.learning or {}).get(service),
                       "series": series(shown, d.metrics), "alarms": alarms, "alarms_total": len(own), "logs": log_rows})
 
     # -- 로그 ---------------------------------------------------------------

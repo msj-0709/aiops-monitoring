@@ -1,0 +1,20 @@
+# systemd로 수집기를 계속 켜 두는 설정 예시.
+#   sudo cp aiops_agent.py /opt/aiops/aiops_agent.py
+#   sudo cp aiops-agent.service /etc/systemd/system/
+#   /etc/aiops-agent.env 파일에 AIOPS_SERVER=..., AIOPS_TOKEN=... 을 적고 권한을 600으로 (sudo chmod 600)
+#   sudo systemctl daemon-reload && sudo systemctl enable --now aiops-agent
+[Unit]
+Description=AIOps monitoring agent
+After=network-online.target
+
+[Service]
+EnvironmentFile=/etc/aiops-agent.env
+ExecStart=/usr/bin/python3 /opt/aiops/aiops_agent.py --log /var/log/syslog
+Restart=always
+RestartSec=10
+# root 대신 임시 계정으로 실행하고, 로그를 읽을 수 있도록 adm 그룹만 줍니다 (우분투의 /var/log/syslog는 adm 그룹)
+DynamicUser=yes
+SupplementaryGroups=adm
+
+[Install]
+WantedBy=multi-user.target

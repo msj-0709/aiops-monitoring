@@ -236,12 +236,13 @@ export function ChartLegend({ items }: { items: { name: string; color: string }[
 /** 표 안의 작은 추이선 */
 export function Sparkline({ values, upper }: { values: (number | null)[]; upper: number | null }) {
   const data = values.filter((v): v is number => v !== null);
-  if (data.length < 2 || upper === null) return null;
-  const lo = Math.min(...data, upper), span = Math.max(...data, upper) - lo || 1;
+  if (data.length < 2) return null;
+  const bounds = upper === null ? data : [...data, upper];
+  const lo = Math.min(...bounds), span = Math.max(...bounds) - lo || 1;
   const y = (v: number) => 22 - ((v - lo) / span) * 20;
   return (
     <svg className="spark" viewBox="0 0 130 24" preserveAspectRatio="none" aria-hidden="true">
-      <line x1="0" x2="130" y1={y(upper)} y2={y(upper)} stroke={C.orange} strokeWidth="1" strokeDasharray="3 3" />
+      {upper !== null && <line x1="0" x2="130" y1={y(upper)} y2={y(upper)} stroke={C.orange} strokeWidth="1" strokeDasharray="3 3" />}
       <polyline points={data.map((v, i) => `${((i / (data.length - 1)) * 130).toFixed(1)},${y(v).toFixed(1)}`).join(" ")} fill="none" stroke={C.blue} strokeWidth="1.5" />
     </svg>
   );
@@ -252,15 +253,16 @@ export function MiniChart({ times, values, over, upper, start, end }: {
   times: string[]; values: (number | null)[]; over: boolean[]; upper: number | null; start: number; end: number;
 }) {
   const data = values.filter((v): v is number => v !== null);
-  if (data.length < 2 || upper === null) return <svg viewBox="0 0 200 64" />;
-  const lo0 = Math.min(...data, upper), hi0 = Math.max(...data, upper);
+  if (data.length < 2) return <svg viewBox="0 0 200 64" />;
+  const bounds = upper === null ? data : [...data, upper];
+  const lo0 = Math.min(...bounds), hi0 = Math.max(...bounds);
   const margin = (hi0 - lo0) * 0.12 || 0.01, lo = lo0 - margin, hi = hi0 + margin;
   const x = (t: string) => ((ms(t) - start) / (end - start || 1)) * 200;
   const y = (v: number) => 62 - ((v - lo) / (hi - lo)) * 60;
   const points = times.map((t, i) => (values[i] === null ? null : `${x(t).toFixed(1)},${y(values[i] as number).toFixed(1)}`)).filter(Boolean).join(" ");
   return (
     <svg viewBox="0 0 200 64" preserveAspectRatio="none" aria-hidden="true">
-      <line x1="0" x2="200" y1={y(upper)} y2={y(upper)} stroke={C.orange} strokeWidth="1" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
+      {upper !== null && <line x1="0" x2="200" y1={y(upper)} y2={y(upper)} stroke={C.orange} strokeWidth="1" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />}
       <polyline points={points} fill="none" stroke={C.blue} strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
       {times.map((t, i) => (over[i] && values[i] !== null ? <circle key={t} cx={x(t)} cy={y(values[i] as number)} r="2.6" fill={C.red} /> : null))}
     </svg>

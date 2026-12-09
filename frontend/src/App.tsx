@@ -26,7 +26,7 @@ const MENU: [string, string, ReactNode][] = [
 export function App() {
   const route = useRoute();
   const page = route[0] ?? "";
-  const meta = useLoad(api.meta, []);
+  const meta = useLoad(api.meta, [], 60000); // 수집기로 새 서버가 들어오면 목록에 나타나도록 주기적으로 다시 읽음
   const alarms = useLoad(() => api.alarms(), [], 10000);
   const [toasts, setToasts] = useState<{ id: number; text: string }[]>([]);
   const toast = useCallback((text: string) => {
