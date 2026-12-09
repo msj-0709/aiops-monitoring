@@ -91,6 +91,26 @@ html, body, .stApp, [class*="st-"], button, input, textarea {{
 .ao-table td.wrap {{ white-space: normal; overflow-wrap: break-word; width: 100%; }}
 .ao-empty {{ color: {MUTED}; padding: 8px 0; }}
 
+/* 사용률 막대: 채워진 길이가 현재 값, 세로선이 평소 범위 상한 */
+.ao-use {{ display: flex; align-items: center; gap: 10px; }}
+.ao-use .n {{ width: 54px; text-align: right; font-weight: 700; font-size: 15px; }}
+.ao-use .n.over {{ color: {RED}; }}
+.ao-g {{ position: relative; width: 120px; height: 10px; background: {DIVIDER}; border-radius: 5px; flex: none; }}
+.ao-g .bar {{ position: absolute; left: 0; top: 0; bottom: 0; background: {BLUE}; border-radius: 5px; }}
+.ao-g.over .bar {{ background: {RED}; }}
+.ao-g .lim {{ position: absolute; top: -4px; bottom: -4px; width: 2px; background: {INK}; }}
+.ao-use svg.spark {{ width: 96px; height: 24px; flex: none; }}
+
+/* 전체 서비스 작은 그래프 */
+.ao-grid {{ display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px 18px; }}
+.ao-mini .top {{ display: flex; justify-content: space-between; align-items: baseline; }}
+.ao-mini .nm {{ font-size: 13px; font-weight: 600; color: {INK}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+.ao-mini .val {{ font-size: 16px; font-weight: 700; }}
+.ao-mini .val.over {{ color: {RED}; }}
+.ao-mini svg {{ display: block; width: 100%; height: 64px; border-bottom: 1px solid {DIVIDER}; }}
+.ao-mini .ax {{ display: flex; justify-content: space-between; font-size: 11px; color: {MUTED}; }}
+@media (max-width: 1000px) {{ .ao-grid {{ grid-template-columns: repeat(2, 1fr); }} }}
+
 /* 레포트 */
 .ao-report h3 {{ font-size: 13px; font-weight: 400; color: {MUTED}; margin: 14px 0 2px; padding: 0; }}
 .ao-report h3:first-child {{ margin-top: 0; }}
@@ -211,28 +231,66 @@ def _sparkline(values, upper):
             f'<polyline points="{points}" fill="none" stroke="{BLUE}" stroke-width="1.5"/></svg>')
 
 
+def usage(value, upper, over, spark=""):
+    """현재 값 + 막대(세로선이 상한) + 작은 추이."""
+    if pd.isna(value):
+        return "–"
+    width = max(0.0, min(float(value), 1.0)) * 100
+    limit = max(0.0, min(float(upper), 1.0)) * 100
+    cls = " over" if over else ""
+    return (f'<div class="ao-use"><div class="n{cls}">{pct(value)}</div>'
+            f'<div class="ao-g{cls}" title="상한 {pct(upper)}"><div class="bar" style="width:{width:.1f}%"></div>'
+            f'<div class="lim" style="left:{limit:.1f}%"></div></div>{spark}</div>')
+
+
 def service_table(detected, metrics, selected=None, points=60, muted=(), compact=False):
-    """서비스 목록 표: 상태, 지표별 현재 값과 상한, 최근 추이."""
+    """서비스 목록 표: 상태와, 지표마다 현재 값·막대·최근 추이."""
     last, alarms = current_state(detected)
-    main = "memory_usage" if "memory_usage" in metrics else metrics[0]
-    head = "<tr><th>서비스</th><th>상태</th>"
-    for m in metrics:
-        label = METRIC_LABELS.get(m, m)
-        head += f'<th class="num">{label}</th>' + ("" if compact else f'<th class="num">{label} 상한</th>')
-    head += f"<th>{METRIC_LABELS.get(main, main)} 최근 추이</th></tr>"
+    head = "<tr><th>서비스</th><th>상태</th>" + "".join(f"<th>{METRIC_LABELS.get(m, m)} 사용률</th>" for m in metrics) + "</tr>"
     rows = []
     for service, row in last.iterrows():
         alarm = service in alarms
         state = status("na", "알림 끔") if service in muted else (status("alarm", "경보 상태") if alarm else status("ok", "정상"))
         cells = f'<td class="name">{escape(str(service))}</td><td>{state}</td>'
+        history = detected[detected["service"] == service].sort_values("time")
         for m in metrics:
-            over = ' over' if bool(row[f"over_{m}"]) and alarm else ""
-            cells += f'<td class="num{over}">{pct(row[m])}</td>' + ("" if compact else f'<td class="num mut">{pct(row[f"upper_{m}"])}</td>')
-        recent = detected[detected["service"] == service].sort_values("time")[main].tail(points)
-        cells += f"<td>{_sparkline(list(recent), float(row[f'upper_{main}']))}</td>"
+            over = bool(row[f"over_{m}"]) and alarm
+            spark = _sparkline(list(history[m].tail(points)), float(row[f"upper_{m}"]))
+            cells += f'<td>{usage(row[m], row[f"upper_{m}"], over, spark)}</td>'
         rows.append(f'<tr class="{"sel" if service == selected else ""}">{cells}</tr>')
     return container(f"서비스 ({len(last)})", f'<table class="ao-table">{head}{"".join(rows)}</table>',
-                     "지금 값이 평소 범위 상한을 넘으면 경보 상태입니다. 추이의 점선이 상한입니다.")
+                     "막대의 길이가 지금 사용률, 막대 위 세로선이 평소 범위 상한입니다. 세로선을 넘으면 경보 상태입니다.")
+
+
+def metric_grid(detected, metric, window_minutes):
+    """모든 서비스의 한 지표를 작은 그래프로 한꺼번에."""
+    latest = detected["time"].max()
+    recent = detected[detected["time"] >= latest - pd.Timedelta(minutes=window_minutes)]
+    start = recent["time"].min()
+    span = max((latest - start).total_seconds(), 1.0)
+    tiles = []
+    for service, group in recent.groupby("service"):
+        group = group.sort_values("time")
+        values = group[metric].astype(float)
+        upper = float(group[f"upper_{metric}"].iloc[-1])
+        lo, hi = min(values.min(), upper), max(values.max(), upper)
+        pad = (hi - lo) * 0.12 or 0.01
+        lo, hi = lo - pad, hi + pad
+        x = lambda t: (t - start).total_seconds() / span * 200
+        y = lambda v: 62 - (v - lo) / (hi - lo) * 60
+        line = " ".join(f"{x(t):.1f},{y(v):.1f}" for t, v in zip(group["time"], values))
+        dots = "".join(f'<circle cx="{x(t):.1f}" cy="{y(v):.1f}" r="2.6" fill="{RED}"/>'
+                       for t, v, o in zip(group["time"], values, group[f"over_{metric}"]) if o)
+        over_now = bool(group[f"over_{metric}"].iloc[-1])
+        tiles.append(f'<div class="ao-mini"><div class="top"><div class="nm">{escape(str(service))}</div>'
+                     f'<div class="val{" over" if over_now else ""}">{pct(values.iloc[-1])}</div></div>'
+                     f'<svg viewBox="0 0 200 64" preserveAspectRatio="none">'
+                     f'<line x1="0" x2="200" y1="{y(upper):.1f}" y2="{y(upper):.1f}" stroke="{ORANGE}" stroke-width="1" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>'
+                     f'<polyline points="{line}" fill="none" stroke="{BLUE}" stroke-width="1.6" vector-effect="non-scaling-stroke"/>{dots}</svg>'
+                     f'<div class="ax"><span>{start:%H:%M}</span><span>상한 {pct(upper)}</span><span>{latest:%H:%M}</span></div></div>')
+    label = METRIC_LABELS.get(metric, metric)
+    return container(f"전체 서비스 {label} 사용률", f'<div class="ao-grid">{"".join(tiles)}</div>',
+                     f"최근 {int(window_minutes)}분입니다. 점선은 평소 범위 상한, 빨간 점은 상한을 넘은 시점입니다.")
 
 
 def alarm_history(events, latest, gap_minutes, limit=8):

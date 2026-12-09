@@ -336,8 +336,17 @@ def dashboard_live():
 
     html(ui.topbar(latest, store().name, window) + ui.gap()
          + ui.summary(detected, events, criteria_text, open_count) + ui.gap()
-         + ui.service_table(detected, list(metrics), selected, muted=muted, compact=True))
-    st.caption("아래에서 서비스를 고르면 그래프가 바뀝니다. 경보 처리와 원인 분석은 왼쪽 메뉴의 '경보'에서 합니다.")
+         + ui.service_table(detected, list(metrics), selected, muted=muted))
+
+    # 모든 서비스를 한꺼번에: 지표 하나를 골라 작은 그래프로
+    order = [m for m in ["memory_usage", "cpu_usage"] if m in metrics]
+    shown_metric = order[0]
+    if len(order) > 1:
+        shown_metric = st.radio("한꺼번에 볼 지표", order, format_func=lambda m: METRIC_LABELS[m], horizontal=True, key="dash_metric")
+    html(ui.metric_grid(detected, shown_metric, window))
+
+    # 서비스 하나를 크게
+    st.caption("서비스 하나를 크게 보려면 아래에서 고르세요. CPU와 메모리를 같은 시간축으로 나란히 보여줍니다.")
     service = pick_service(services, default_service, "live_service")
     recent = detected[(detected["service"] == service) & (detected["time"] >= latest - pd.Timedelta(minutes=window))]
     st.plotly_chart(make_chart(recent, list(metrics), minutes, service), key="live_chart")
