@@ -1,0 +1,335 @@
+"""화면 조각(HTML)과 스타일. app.py가 st.html로 그립니다.
+
+클라우드 관리 콘솔의 관례를 따랐습니다: 밝은 바탕, 제목 줄이 있는 흰 컨테이너, 키-값 요약,
+상태 표시(아이콘 + 글자)가 들어간 표. 색은 상태를 알릴 때만 씁니다.
+"""
+from html import escape
+
+import pandas as pd
+
+BG = "#F7F8F9"
+SURFACE = "#FFFFFF"
+LINE = "#D5DBE1"      # 컨테이너 테두리
+DIVIDER = "#E9EBED"   # 표 안쪽 구분선
+INK = "#0F1B2A"
+MUTED = "#5F6B7A"
+BLUE = "#0972D3"      # 지표 선, 링크, 주요 버튼
+RED = "#D91515"       # 경보
+GREEN = "#037F0C"     # 정상
+ORANGE = "#C9580A"    # 평소 범위 상한(임계선)
+BAND = "#F4E3C1"      # 실제 장애 구간 음영
+NAVY = "#0F1B2A"      # 상단 막대
+
+METRIC_LABELS = {"cpu_usage": "CPU", "memory_usage": "메모리"}
+
+CSS = f"""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=Open+Sans:wght@400;600;700&display=swap');
+html, body, .stApp, [class*="st-"], button, input, textarea {{
+  font-family: 'Open Sans', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
+}}
+.block-container {{ padding-top: 2.6rem; max-width: 1360px; }}
+[data-testid="stPlotlyChart"] {{ background: {SURFACE}; border: 1px solid {LINE}; border-radius: 12px; padding: 6px 8px; }}
+.stButton button, .stDownloadButton button {{ border-radius: 20px; font-weight: 700; }}
+.ao {{ color: {INK}; font-size: 14px; line-height: 1.5; font-variant-numeric: tabular-nums; }}
+.ao * {{ box-sizing: border-box; }}
+
+/* 상단 막대 */
+.ao-top {{ display: flex; align-items: center; justify-content: space-between; background: {NAVY}; color: #fff;
+          border-radius: 8px; padding: 10px 18px; }}
+.ao-top .name {{ font-size: 16px; font-weight: 700; }}
+.ao-top .right {{ display: flex; align-items: center; font-size: 13px; }}
+.ao-top .right span {{ padding: 0 14px; border-left: 1px solid #414D5C; color: #D1D5DB; }}
+.ao-top .right span:first-child {{ border-left: none; }}
+.ao-top .right b {{ color: #fff; font-weight: 700; }}
+.ao-dot {{ display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #29AD32; margin-right: 7px; }}
+.ao-dot.off {{ background: #8C96A3; }}
+
+/* 컨테이너 */
+.ao-c {{ background: {SURFACE}; border: 1px solid {LINE}; border-radius: 12px; }}
+.ao-c > .h {{ padding: 14px 20px 2px; }}
+.ao-c > .h .t {{ font-size: 18px; font-weight: 700; color: {INK}; }}
+.ao-c > .h .d {{ font-size: 13px; color: {MUTED}; }}
+.ao-c > .b {{ padding: 10px 20px 16px; }}
+.ao-gap {{ height: 14px; }}
+
+/* 키-값 요약 */
+.ao-kv {{ display: grid; grid-template-columns: repeat(4, 1fr); }}
+.ao-kv > div {{ padding: 0 20px; border-left: 1px solid {DIVIDER}; }}
+.ao-kv > div:first-child {{ padding-left: 0; border-left: none; }}
+.ao-kv .k {{ font-size: 13px; color: {MUTED}; }}
+.ao-kv .v {{ font-size: 24px; font-weight: 700; color: {INK}; }}
+.ao-kv .v.alarm {{ color: {RED}; }}
+
+/* 상태 표시 */
+.ao-st {{ display: inline-flex; align-items: center; gap: 5px; font-weight: 400; white-space: nowrap; }}
+.ao-st svg {{ width: 15px; height: 15px; flex: none; }}
+.ao-st.alarm {{ color: {RED}; }}
+.ao-st.ok {{ color: {GREEN}; }}
+.ao-st.na {{ color: {MUTED}; }}
+
+/* 표 */
+.ao-table {{ width: 100%; border-collapse: collapse; font-size: 14px; color: {INK}; }}
+.ao-table th {{ text-align: left; font-weight: 700; color: {INK}; padding: 8px 14px; border-bottom: 1px solid {LINE}; white-space: nowrap; }}
+.ao-table td {{ text-align: left; padding: 8px 14px; border-bottom: 1px solid {DIVIDER}; vertical-align: middle; }}
+.ao-table th:first-child, .ao-table td:first-child {{ padding-left: 0; }}
+.ao-table tr:last-child td {{ border-bottom: none; }}
+.ao-table .num {{ text-align: right; }}
+.ao-table tr.sel td {{ background: #F0F7FF; }}
+.ao-table tr.sel td:first-child {{ box-shadow: inset 3px 0 0 {BLUE}; padding-left: 10px; }}
+.ao-table tr.pick td {{ background: #F0F7FF; font-weight: 700; }}
+.ao-table .over {{ color: {RED}; font-weight: 700; }}
+.ao-table .mut {{ color: {MUTED}; }}
+.ao-table th.grp {{ text-align: center; border-left: 1px solid {DIVIDER}; }}
+.ao-table td.sep, .ao-table th.sep {{ border-left: 1px solid {DIVIDER}; }}
+.ao-table .name {{ color: {BLUE}; font-weight: 600; }}
+.ao-table svg.spark {{ display: block; width: 130px; height: 24px; }}
+.ao-table td {{ white-space: nowrap; }}
+.ao-table td.wrap {{ white-space: normal; overflow-wrap: break-word; width: 100%; }}
+.ao-empty {{ color: {MUTED}; padding: 8px 0; }}
+
+/* 레포트 */
+.ao-report h3 {{ font-size: 13px; font-weight: 400; color: {MUTED}; margin: 14px 0 2px; padding: 0; }}
+.ao-report h3:first-child {{ margin-top: 0; }}
+.ao-report .cause {{ font-size: 16px; font-weight: 700; }}
+.ao-report ul {{ margin: 2px 0 0; padding-left: 20px; }}
+.ao-report li {{ margin: 3px 0; }}
+.ao-report .src {{ font-weight: 700; }}
+.ao-report .other {{ border-top: 1px solid {DIVIDER}; margin-top: 14px; padding-top: 12px; }}
+.ao-flash {{ border: 1px solid #8D6605; background: #FFFCE9; color: {INK}; border-radius: 8px; padding: 8px 14px; margin-bottom: 12px; }}
+.ao-row {{ display: grid; grid-template-columns: 110px 1fr; gap: 10px; padding: 6px 0; border-bottom: 1px solid {DIVIDER}; }}
+.ao-row:last-child {{ border-bottom: none; }}
+.ao-row .k {{ color: {MUTED}; }}
+.ao-check {{ display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; border-bottom: 1px solid {DIVIDER}; }}
+.ao-check:last-child {{ border-bottom: none; }}
+.ao-check .txt {{ color: {INK}; }}
+.ao-note {{ color: {MUTED}; font-size: 13px; margin: 6px 0; }}
+.ao-legend {{ color: {MUTED}; font-size: 13px; margin: 4px 0 6px; }}
+.ao-legend i {{ display: inline-block; vertical-align: middle; margin: 0 6px 2px 14px; }}
+.ao-legend i:first-child {{ margin-left: 0; }}
+</style>
+"""
+
+ICONS = {
+    "alarm": '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="6.5"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5"/></svg>',
+    "ok": '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="6.5"/><path d="M5 8.2l2 2 4-4.2"/></svg>',
+    "na": '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="8" cy="8" r="6.5"/><path d="M5 8h6"/></svg>',
+}
+
+
+def pct(value):
+    return "–" if pd.isna(value) else f"{value * 100:.1f}%"
+
+
+def status(kind, text):
+    """상태 표시: 아이콘과 글자를 함께 (색만으로 구분하지 않음)."""
+    return f'<span class="ao-st {kind}">{ICONS[kind]}{escape(text)}</span>'
+
+
+def container(title, body, description=""):
+    desc = f'<div class="d">{escape(description)}</div>' if description else ""
+    return f'<div class="ao ao-c"><div class="h"><div class="t">{escape(title)}</div>{desc}</div><div class="b">{body}</div></div>'
+
+
+def gap():
+    return '<div class="ao-gap"></div>'
+
+
+def note(text):
+    return f'<div class="ao ao-note">{escape(text)}</div>'
+
+
+def topbar(latest, backend, window):
+    """상단 막대: 화면 이름, 수신 상태, 조회 구간, 최신 데이터 시각."""
+    if latest is None:
+        live = '<span><i class="ao-dot off"></i>데이터 대기 중</span>'
+        clock = ""
+    else:
+        live = '<span><i class="ao-dot"></i>실시간 수신 중</span>'
+        clock = f'<span>데이터 시각 <b>{latest:%Y-%m-%d %H:%M}</b> UTC</span>'
+    return (f'<div class="ao ao-top"><div class="name">MicroSS 서비스 모니터링</div>'
+            f'<div class="right">{live}<span>최근 {int(window)}분</span><span>{escape(backend)}</span>{clock}</div></div>')
+
+
+def current_state(detected):
+    """서비스별 최신 시점의 행과, 지금 경보 상태인 서비스 목록."""
+    latest = detected["time"].max()
+    last = detected.sort_values("time").groupby("service").tail(1).set_index("service").sort_index()
+    alarms = [s for s, row in last.iterrows() if bool(row["pred"]) and row["time"] == latest]
+    return last, alarms
+
+
+def summary(detected, events, criteria):
+    last, alarms = current_state(detected)
+    items = [("경보 상태", f'<div class="v{" alarm" if alarms else ""}">{len(alarms)}</div>'),
+             ("정상", f'<div class="v">{len(last) - len(alarms)}</div>'),
+             ("탐지된 이상 구간", f'<div class="v">{len(events)}</div>'),
+             ("탐지 기준", f'<div style="font-weight:700;padding-top:6px">{escape(criteria)}</div>')]
+    body = '<div class="ao-kv">' + "".join(f'<div><div class="k">{k}</div>{v}</div>' for k, v in items) + "</div>"
+    return container("요약", body)
+
+
+def _sparkline(values, upper):
+    values = [v for v in values if not pd.isna(v)]
+    if len(values) < 2:
+        return ""
+    lo, hi = min(values + [upper]), max(values + [upper])
+    span = (hi - lo) or 1.0
+    y = lambda v: 22 - (v - lo) / span * 20
+    points = " ".join(f"{i / (len(values) - 1) * 130:.1f},{y(v):.1f}" for i, v in enumerate(values))
+    return (f'<svg class="spark" viewBox="0 0 130 24" preserveAspectRatio="none">'
+            f'<line x1="0" x2="130" y1="{y(upper):.1f}" y2="{y(upper):.1f}" stroke="{ORANGE}" stroke-width="1" stroke-dasharray="3 3"/>'
+            f'<polyline points="{points}" fill="none" stroke="{BLUE}" stroke-width="1.5"/></svg>')
+
+
+def service_table(detected, metrics, selected=None, points=60):
+    """서비스 목록 표: 상태, 지표별 현재 값과 상한, 최근 추이."""
+    last, alarms = current_state(detected)
+    main = "memory_usage" if "memory_usage" in metrics else metrics[0]
+    head = "<tr><th>서비스</th><th>상태</th>"
+    for m in metrics:
+        label = METRIC_LABELS.get(m, m)
+        head += f'<th class="num">{label}</th><th class="num">{label} 상한</th>'
+    head += f"<th>{METRIC_LABELS.get(main, main)} 최근 추이</th></tr>"
+    rows = []
+    for service, row in last.iterrows():
+        alarm = service in alarms
+        cells = f'<td class="name">{escape(str(service))}</td><td>{status("alarm", "경보 상태") if alarm else status("ok", "정상")}</td>'
+        for m in metrics:
+            over = ' over' if bool(row[f"over_{m}"]) and alarm else ""
+            cells += f'<td class="num{over}">{pct(row[m])}</td><td class="num mut">{pct(row[f"upper_{m}"])}</td>'
+        recent = detected[detected["service"] == service].sort_values("time")[main].tail(points)
+        cells += f"<td>{_sparkline(list(recent), float(row[f'upper_{main}']))}</td>"
+        rows.append(f'<tr class="{"sel" if service == selected else ""}">{cells}</tr>')
+    return container(f"서비스 ({len(last)})", f'<table class="ao-table">{head}{"".join(rows)}</table>',
+                     "지금 값이 평소 범위 상한을 넘으면 경보 상태입니다.")
+
+
+def alarm_history(events, latest, gap_minutes, limit=8):
+    """상태 변화 기록."""
+    rows = []
+    for _, e in events.iterrows():
+        metric = METRIC_LABELS.get(e["peak_metric"], e["peak_metric"])
+        recorded = f" 실제 장애 기록: {e['actual_type']}." if isinstance(e["actual_type"], str) else ""
+        rows.append((e["start"], status("alarm", "경보 상태"), e["service"], f"{metric} {pct(e['peak_value'])} (상한 {pct(e['peak_upper'])}).{recorded}"))
+        if latest - e["end"] > pd.Timedelta(minutes=gap_minutes):
+            rows.append((e["end"] + pd.Timedelta(minutes=gap_minutes / 2), status("ok", "정상"), e["service"], f"{int(e['points'])}개 시점 뒤 평소 범위로 복귀."))
+    if not rows:
+        return container("상태 변화 기록", '<div class="ao-empty">아직 경보가 없습니다.</div>')
+    rows.sort(key=lambda r: r[0], reverse=True)
+    body = "".join(f'<tr><td class="mut">{t:%H:%M}</td><td>{state}</td><td class="wrap"><span class="name">{escape(str(service))}</span><br>'
+                   f'<span class="mut">{escape(text)}</span></td></tr>' for t, state, service, text in rows[:limit])
+    return container(f"상태 변화 기록 ({len(rows)})", f'<table class="ao-table"><tr><th>시각</th><th>상태</th><th>서비스와 내용</th></tr>{body}</table>')
+
+
+def legend():
+    return (f'<div class="ao ao-legend"><i style="width:18px;border-top:2px dashed {ORANGE}"></i>평소 범위 상한'
+            f'<i style="width:9px;height:9px;border-radius:50%;background:{RED}"></i>탐지된 이상'
+            f'<i style="width:16px;height:10px;background:{BAND}"></i>데이터에 기록된 실제 장애 구간</div>')
+
+
+def score_summary(score, description):
+    items = [("Precision", f"{score['Precision']:.3f}"), ("Recall", f"{score['Recall']:.3f}"),
+             ("F1", f"{score['F1']:.3f}"), ("오탐 수", f"{score['오탐 수']:,}")]
+    body = '<div class="ao-kv">' + "".join(f'<div><div class="k">{k}</div><div class="v">{v}</div></div>' for k, v in items) + "</div>"
+    return container("현재 기준의 성능", body, description)
+
+
+def confusion_table(score):
+    body = (f'<table class="ao-table"><tr><th></th><th class="num">이상으로 판단</th><th class="num">정상으로 판단</th></tr>'
+            f'<tr><td>실제 장애</td><td class="num">{score["정탐 수"]:,}</td><td class="num">{score["미탐 수"]:,}</td></tr>'
+            f'<tr><td>실제 정상</td><td class="num">{score["오탐 수"]:,}</td><td class="num">{score["정상 판정 수"]:,}</td></tr></table>')
+    return container("혼동 행렬", body)
+
+
+def k_table(comparison, k, footnote=""):
+    """두 방식을 K별로 나란히. 지금 고른 K의 줄을 강조."""
+    names = list(dict.fromkeys(comparison["방식"]))
+    head1 = '<tr><th rowspan="2">K</th>' + "".join(f'<th class="grp" colspan="4">{escape(n)}</th>' for n in names) + "</tr>"
+    head2 = "<tr>" + "".join('<th class="num sep">Precision</th><th class="num">Recall</th><th class="num">F1</th><th class="num">오탐 수</th>' for _ in names) + "</tr>"
+    body = []
+    for value in sorted(comparison["K"].unique()):
+        cells = ""
+        for n in names:
+            row = comparison[(comparison["방식"] == n) & (comparison["K"] == value)].iloc[0]
+            cells += (f'<td class="num sep">{row["Precision"]:.3f}</td><td class="num">{row["Recall"]:.3f}</td>'
+                      f'<td class="num">{row["F1"]:.3f}</td><td class="num">{int(row["오탐 수"]):,}</td>')
+        body.append(f'<tr class="{"pick" if value == k else ""}"><td>{value:g}</td>{cells}</tr>')
+    return container("방식과 K값 비교", f'<table class="ao-table">{head1}{head2}{"".join(body)}</table>', footnote)
+
+
+def facts(event, context):
+    rows = [("서비스", escape(str(event["service"]))),
+            ("구간", f'{pd.Timestamp(event["start"]):%Y-%m-%d %H:%M} ~ {pd.Timestamp(event["end"]):%H:%M} ({int(event["points"])}개 시점)')]
+    for line in context["metric_lines"]:
+        name, rest = line.split(":", 1)
+        state = status("alarm", "기준 초과") if "기준 초과" in rest else status("ok", "기준 이내")
+        rows.append((escape(name), f'{escape(rest.rsplit("(", 1)[0].strip())} {state}'))
+    actual = event.get("actual_type")
+    rows.append(("장애 기록", escape(actual) if isinstance(actual, str) else '<span style="color:%s">이 구간에는 기록된 장애가 없습니다</span>' % MUTED))
+    body = "".join(f'<div class="ao-row"><div class="k">{k}</div><div>{v}</div></div>' for k, v in rows)
+    return container("분석 대상", body, "AI에 주는 수치입니다.")
+
+
+def log_table(logs, description=""):
+    if len(logs) == 0:
+        return container("입력 로그 (0)", '<div class="ao-empty">이 시간대에 수집된 로그가 없습니다.</div>', description)
+    rows = []
+    for row in logs.itertuples():
+        repeat = f' <span class="mut">(같은 유형 {row.count}건)</span>' if row.count > 1 else ""
+        rows.append(f'<tr><td><b>{row.log_id}</b></td><td class="mut">{pd.Timestamp(row.time):%H:%M:%S}</td><td>{escape(str(row.service))}</td>'
+                    f'<td>{escape(str(row.level))}</td><td class="wrap">{escape(str(row.content))}{repeat}</td></tr>')
+    table = f'<table class="ao-table"><tr><th>ID</th><th>시각</th><th>서비스</th><th>수준</th><th>내용</th></tr>{"".join(rows)}</table>'
+    return container(f"입력 로그 ({len(logs)})", table, description)
+
+
+def _evidence(candidate):
+    items = []
+    for evidence in candidate.get("evidence", []) or []:
+        source = f"로그 {evidence.get('log_id')}" if evidence.get("type") == "log" else "수치"
+        items.append(f'<li><span class="src">{escape(str(source))}</span>: {escape(str(evidence.get("quote", "")))}</li>')
+    return "<ul>" + "".join(items) + "</ul>" if items else '<div class="ao-note">제시된 근거가 없습니다.</div>'
+
+
+def report(result):
+    """원인 후보 → 판단 근거 → 확신도 → 권장 조치."""
+    candidates = result.get("cause_candidates") or []
+    out = ['<div class="ao-report">']
+    if result.get("insufficient_evidence"):
+        out.append('<div class="ao-flash">근거가 부족해 원인 판단을 보류했습니다.</div>')
+    if result.get("summary"):
+        out.append(f'<h3>요약</h3><div>{escape(str(result["summary"]))}</div>')
+    for i, candidate in enumerate(candidates):
+        title = "원인 후보" if i == 0 else f"다른 후보 {i}"
+        out.append(f'<div class="{"" if i == 0 else "other"}"><h3>{title}</h3>'
+                   f'<div class="cause">{escape(str(candidate.get("cause", "")))}</div>'
+                   f'<h3>판단 근거</h3>{_evidence(candidate)}'
+                   f'<h3>확신도</h3><div>{escape(str(candidate.get("confidence", "") or "–"))}</div></div>')
+    actions = result.get("recommended_actions") or []
+    if actions:
+        out.append("<h3>권장 조치</h3><ul>" + "".join(f"<li>{escape(str(a))}</li>" for a in actions) + "</ul>")
+    out.append("</div>")
+    return container("원인 분석 레포트", "".join(out))
+
+
+def checks(citations, comparison, consistency):
+    """검증 결과: 인용, 정답 비교, 반복 일관성."""
+    def line(kind, label, text):
+        return f'<div class="ao-check">{status(kind, label)}<div class="txt">{text}</div></div>'
+    rows = []
+    if len(citations):
+        ok = int(citations["원문과 일치"].sum())
+        rows.append(line("ok" if ok == len(citations) else "alarm", "인용 검증", f"로그 인용 {len(citations)}건 중 {ok}건이 실제 입력 로그와 일치합니다."))
+        for _, c in citations[~citations["원문과 일치"]].iterrows():
+            rows.append(line("alarm", str(c["로그 ID"]), f'{escape(c["판정"])}: "{escape(str(c["인용문"])[:80])}"'))
+    else:
+        rows.append(line("na", "인용 검증", "AI가 인용한 로그가 없습니다."))
+    if comparison:
+        rows.append(line("ok" if comparison["일치"] else "alarm", "정답 비교",
+                         f'실제 장애 유형은 {escape(comparison["실제 장애 유형"])}, AI의 1순위 분류는 {escape(comparison["AI 1순위 분류"])}입니다.'))
+    else:
+        rows.append(line("na", "정답 비교", "이 구간에는 기록된 장애 유형이 없어 비교하지 않았습니다."))
+    if consistency is not None:
+        rows.append(line("ok" if consistency["consistent"] else "alarm", "반복 일관성",
+                         f'{len(consistency["categories"])}회 반복한 1순위 분류: {escape(", ".join(consistency["categories"]))}'))
+    return container("검증", "".join(rows), "이 설명을 믿을 수 있는지 확인한 결과입니다.")
