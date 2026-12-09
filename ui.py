@@ -121,9 +121,35 @@ def pct(value):
     return "–" if pd.isna(value) else f"{value * 100:.1f}%"
 
 
+class Html(str):
+    """이미 HTML인 값 (표에 넣을 때 다시 이스케이프하지 않음)."""
+
+
 def status(kind, text):
     """상태 표시: 아이콘과 글자를 함께 (색만으로 구분하지 않음)."""
-    return f'<span class="ao-st {kind}">{ICONS[kind]}{escape(text)}</span>'
+    return Html(f'<span class="ao-st {kind}">{ICONS[kind]}{escape(text)}</span>')
+
+
+def data_table(title, df, description="", numeric=(), wrap=(), empty="표시할 내용이 없습니다."):
+    """일반 표. numeric 컬럼은 오른쪽 정렬, wrap 컬럼은 줄바꿈 허용."""
+    if df is None or len(df) == 0:
+        return container(title, f'<div class="ao-empty">{escape(empty)}</div>', description)
+    head = "".join(f'<th class="{"num" if c in numeric else ""}">{escape(str(c))}</th>' for c in df.columns)
+    rows = []
+    for record in df.itertuples(index=False):
+        cells = ""
+        for column, value in zip(df.columns, record):
+            cls = "num" if column in numeric else ("wrap" if column in wrap else "")
+            text = value if isinstance(value, Html) else escape("" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value))
+            cells += f'<td class="{cls}">{text}</td>'
+        rows.append(f"<tr>{cells}</tr>")
+    return container(title, f'<table class="ao-table"><tr>{head}</tr>{"".join(rows)}</table>', description)
+
+
+def key_values(title, items, description=""):
+    """키-값 요약 한 줄. items: [(이름, 값)]"""
+    body = '<div class="ao-kv">' + "".join(f'<div><div class="k">{escape(str(k))}</div><div class="v">{escape(str(v))}</div></div>' for k, v in items) + "</div>"
+    return container(title, body, description)
 
 
 def container(title, body, description=""):
@@ -182,7 +208,7 @@ def _sparkline(values, upper):
             f'<polyline points="{points}" fill="none" stroke="{BLUE}" stroke-width="1.5"/></svg>')
 
 
-def service_table(detected, metrics, selected=None, points=60):
+def service_table(detected, metrics, selected=None, points=60, muted=()):
     """서비스 목록 표: 상태, 지표별 현재 값과 상한, 최근 추이."""
     last, alarms = current_state(detected)
     main = "memory_usage" if "memory_usage" in metrics else metrics[0]
@@ -194,7 +220,8 @@ def service_table(detected, metrics, selected=None, points=60):
     rows = []
     for service, row in last.iterrows():
         alarm = service in alarms
-        cells = f'<td class="name">{escape(str(service))}</td><td>{status("alarm", "경보 상태") if alarm else status("ok", "정상")}</td>'
+        state = status("na", "알림 끔") if service in muted else (status("alarm", "경보 상태") if alarm else status("ok", "정상"))
+        cells = f'<td class="name">{escape(str(service))}</td><td>{state}</td>'
         for m in metrics:
             over = ' over' if bool(row[f"over_{m}"]) and alarm else ""
             cells += f'<td class="num{over}">{pct(row[m])}</td><td class="num mut">{pct(row[f"upper_{m}"])}</td>'

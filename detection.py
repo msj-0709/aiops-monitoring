@@ -57,17 +57,23 @@ def make_baseline(train, method, metrics):
     return center, spread
 
 
-def detect(df, center, spread, k, metrics):
-    """지표별로 기준을 넘는지 판단. over_<지표>, upper_<지표>, z_<지표>, pred 컬럼 추가."""
+def detect(df, center, spread, k, metrics, k_by_service=None):
+    """지표별로 기준을 넘는지 판단. over_<지표>, upper_<지표>, z_<지표>, pred 컬럼 추가.
+
+    k_by_service에 {서비스: K}를 주면 그 서비스만 다른 K를 씁니다.
+    """
     out = df.copy()
+    k_values = np.full(len(out), float(k))
+    if k_by_service:
+        k_values = out["service"].map(k_by_service).astype(float).fillna(float(k)).to_numpy()
     pred = np.zeros(len(out), dtype=bool)
     for m in metrics:
         c = out["service"].map(center[m]).to_numpy(dtype=float)
         s = out["service"].map(spread[m]).to_numpy(dtype=float)
         values = out[m].to_numpy(dtype=float)
-        out[f"upper_{m}"] = c + k * s
+        out[f"upper_{m}"] = c + k_values * s
         out[f"z_{m}"] = (values - c) / s
-        over = values > c + k * s  # 기준이 없는 서비스(NaN)는 False
+        over = values > c + k_values * s  # 기준이 없는 서비스(NaN)는 False
         out[f"over_{m}"] = over
         pred |= over
     out["pred"] = pred

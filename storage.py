@@ -1,8 +1,10 @@
 """스트림 저장소. 기본은 로컬 SQLite, Supabase 키가 있으면 Supabase(REST API) 사용.
 
 - producer.py가 과거 데이터를 실제 시간차를 두고 넣고(insert), 웹앱이 주기적으로 조회(select)
-- 두 저장소 모두 같은 테이블 구조: metric_stream, log_stream
+- 두 저장소 모두 같은 테이블 구조: metric_stream, log_stream, app_state
+- app_state는 경보 처리 상태, 레포트 이력, 서비스별 기준, 알림 기록을 (kind, key) → JSON 값으로 저장
 """
+import json
 import os
 import sqlite3
 from pathlib import Path
@@ -27,6 +29,8 @@ class SQLiteStore:
                 cpu_usage REAL, memory_usage REAL, is_anomaly INTEGER, anomaly_type TEXT)""")
             con.execute("""CREATE TABLE IF NOT EXISTS log_stream (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT, service TEXT, level TEXT, content TEXT)""")
+            con.execute("""CREATE TABLE IF NOT EXISTS app_state (
+                kind TEXT, key TEXT, value TEXT, updated_at TEXT, PRIMARY KEY (kind, key))""")
 
     def _connect(self):
         return sqlite3.connect(self.path, timeout=30)
@@ -61,10 +65,30 @@ class SQLiteStore:
             logs = con.execute("SELECT COUNT(*) FROM log_stream").fetchone()[0]
         return metrics, logs
 
+    def put_state(self, kind, key, value):
+        with self._connect() as con:
+            con.execute("INSERT INTO app_state (kind, key, value, updated_at) VALUES (?, ?, ?, ?) "
+                        "ON CONFLICT(kind, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                        (kind, str(key), json.dumps(value, ensure_ascii=False), pd.Timestamp.now(tz="UTC").isoformat()))
+
+    def get_state(self, kind):
+        with self._connect() as con:
+            rows = con.execute("SELECT key, value FROM app_state WHERE kind = ? ORDER BY updated_at", (kind,)).fetchall()
+        return {key: json.loads(value) for key, value in rows}
+
+    def delete_state(self, kind, key=None):
+        with self._connect() as con:
+            if key is None:
+                con.execute("DELETE FROM app_state WHERE kind = ?", (kind,))
+            else:
+                con.execute("DELETE FROM app_state WHERE kind = ? AND key = ?", (kind, str(key)))
+
     def reset(self):
+        """스트림과, 스트림에 딸린 경보 처리 상태·알림 기록을 비움 (레포트 이력과 설정은 유지)."""
         with self._connect() as con:
             con.execute("DELETE FROM metric_stream")
             con.execute("DELETE FROM log_stream")
+            con.execute("DELETE FROM app_state WHERE kind IN ('incident', 'notified')")
 
 
 class SupabaseStore:
@@ -119,9 +143,26 @@ class SupabaseStore:
     def count(self):
         return self._count("metric_stream"), self._count("log_stream")
 
+    def put_state(self, kind, key, value):
+        row = {"kind": kind, "key": str(key), "value": value, "updated_at": pd.Timestamp.now(tz="UTC").isoformat()}
+        self._request("POST", "app_state", params={"on_conflict": "kind,key"}, json=[row],
+                      extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+
+    def get_state(self, kind):
+        rows = self._select("app_state", {"kind": f"eq.{kind}", "order": "updated_at.asc"}, 5000)
+        return {row["key"]: row["value"] for row in rows}
+
+    def delete_state(self, kind, key=None):
+        params = {"kind": f"eq.{kind}"}
+        if key is not None:
+            params["key"] = f"eq.{key}"
+        self._request("DELETE", "app_state", params=params)
+
     def reset(self):
+        """스트림과, 스트림에 딸린 경보 처리 상태·알림 기록을 비움 (레포트 이력과 설정은 유지)."""
         self._request("DELETE", "metric_stream", params={"id": "gt.0"})
         self._request("DELETE", "log_stream", params={"id": "gt.0"})
+        self._request("DELETE", "app_state", params={"kind": "in.(incident,notified)"})
 
 
 def get_store(settings=None):
