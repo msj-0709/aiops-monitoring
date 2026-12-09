@@ -1,0 +1,18 @@
+# Render 배포 설정. Render에서 New > Blueprint로 이 저장소를 고르면 아래대로 만들어집니다.
+services:
+  - type: web
+    name: aiops-monitoring
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false

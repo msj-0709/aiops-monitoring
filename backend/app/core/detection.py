@@ -3,12 +3,13 @@
 - 서비스별로 '평소 범위'의 위쪽 기준(중심값 + K×퍼진 정도)을 정하고, 그 기준을 넘으면 이상으로 판단
 - 방식: 'std' = 평균 + K×표준편차, 'mad' = 중앙값 + K×보정 MAD(MAD×1.4826)
 """
+import os
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-DATA_DIR = Path(__file__).parent / "data"
+DATA_DIR = Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parents[3] / "data")
 METHOD_NAMES = {"std": "평균 ± K·표준편차", "mad": "중앙값 ± K·보정 MAD"}
 MAD_SCALE = 1.4826
 

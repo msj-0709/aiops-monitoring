@@ -1,99 +1,65 @@
-# 서버 이상 탐지 · AI 원인 설명 시연 웹앱
+# MicroSS 서비스 모니터링 (AIOps)
 
-GAIA MicroSS 데이터의 CPU·메모리 수치로 이상을 탐지하고, 같은 시간대의 로그를 근거로 생성형 AI가 원인을 설명하는 Streamlit 웹앱입니다.
+서비스별 CPU·메모리 사용률에서 통계 기준으로 이상을 탐지하고, 같은 시간대의 로그를 근거로 생성형 AI가 원인을 설명하는 웹 서비스입니다.
+GAIA MicroSS 데이터를 `producer.py`가 실제 시간차를 두고 저장소에 흘려보내고, 서버가 그 저장소를 읽어 화면에 보여줍니다.
+
+```
+producer.py ──▶ 저장소 (SQLite 또는 Supabase) ◀── FastAPI 서버 (backend) ◀── React 화면 (frontend)
+```
 
 ## 구조
 
-| 파일 | 역할 |
+| 위치 | 역할 |
 |---|---|
-| `app.py` | 웹앱. 저장소를 주기적으로 조회해 탐지 기준을 적용하고 레포트를 만듭니다 |
-| `producer.py` | 과거 데이터를 실제 시간차를 두고 저장소에 넣는 별도 프로세스 |
-| `detection.py` | 탐지 로직 (평균±K·표준편차, 중앙값±K·보정 MAD, 평가, K값 비교) |
-| `explain.py` | 프롬프트 구성, OpenAI 호출, 로그 인용 검증, 레포트 작성 |
-| `ui.py` | 화면 조각(HTML)과 스타일 |
-| `notify.py` | 새 경보를 Slack 웹훅과 이메일로 전송 |
-| `report_docx.py` | 원인 분석 레포트를 Word 보고서 양식으로 작성 |
-| `storage.py` | 저장소. 기본은 로컬 SQLite, Supabase 키가 있으면 Supabase |
-| `data/` | 노트북에서 전처리한 메트릭(744,760행)과 로그(36,229행) |
-| `supabase_schema.sql` | Supabase 테이블 생성 SQL |
+| `backend/app/core/` | 분석 로직. 웹과 무관한 순수 파이썬 (탐지 `detection.py`, AI 설명 `explain.py`, Word 보고서 `report_docx.py`, 알림 `notify.py`) |
+| `backend/app/services/` | 화면에 필요한 값을 만드는 업무 로직 (모니터링, 경보, 리포트, 평가, 설정, 알림) |
+| `backend/app/api/` | HTTP 주소와 서비스를 잇는 얇은 층. 요청 형식은 `schemas.py` |
+| `backend/app/storage.py` | 저장소. SQLite와 Supabase가 같은 메서드를 제공하므로 다른 DB로 바꿀 때 이 파일만 고칩니다 |
+| `backend/app/deps.py` | 위 객체들을 조립하는 곳. 시험할 때 가짜 AI 응답을 끼워 넣는 지점 |
+| `backend/tests/` | 서비스 계층 시험 (`pytest backend/tests`) |
+| `frontend/src/lib/` | API 호출(`api.ts`), 응답 형식(`types.ts`), 공통 훅 |
+| `frontend/src/components/` | 표·상태 표시 등 공통 부품과 SVG 그래프 |
+| `frontend/src/pages/` | 화면: 대시보드, 서비스, 경보, 로그, 리포트, 설정 |
+| `frontend/dist/` | 묶어 둔 화면. 서버가 그대로 내보내므로 배포할 때 Node가 필요 없습니다 |
 
-기준(평소 범위)은 과거 데이터의 앞 70%로 정하고, producer는 뒤 30% 기간의 데이터를 재생합니다.
+화면은 서버의 `/api/...`만 부르고, 서버의 API 층은 서비스만 부르며, 분석 로직은 웹을 모릅니다.
+그래서 화면을 바꾸거나, 저장소를 PostgreSQL·Kafka로 바꾸거나, 탐지 방식을 추가할 때 한 층만 고치면 됩니다.
 
-## 1. 내 컴퓨터에서 실행 (설정 없이 SQLite)
+## 내 컴퓨터에서 실행
 
 ```
 pip install -r requirements.txt
-streamlit run app.py
+python producer.py --reset --speed 60        # 터미널 1: 데이터를 흘려보냄
+uvicorn backend.app.main:app --reload        # 터미널 2: 서버와 화면
 ```
 
-다른 터미널에서:
+http://localhost:8000 이 화면, http://localhost:8000/docs 가 API 문서입니다.
+설정 값은 `.env.example`을 `.env`로 복사해 채웁니다. 비워 두면 로컬 SQLite를 쓰고 AI 분석 키는 화면에서 넣습니다.
+
+화면 코드를 고칠 때만 Node가 필요합니다.
 
 ```
-python producer.py --reset
+cd frontend
+npm install
+npm run dev        # 고칠 때마다 dist를 다시 만듦
+npm run build      # 배포용으로 묶음 (결과인 dist도 커밋합니다)
 ```
 
-기본은 2021-08-29 18:30(UTC)부터 60배속(데이터 1분 = 실제 1초)입니다. 30초쯤 지나면 여러 서비스에서 메모리 장애가 이어집니다.
+## 배포 (Render + Supabase)
 
-- `--speed 20`: 더 천천히
-- `--start "2021-08-19 10:30"`: 다른 구간
-- `--minutes 120`: 재생 길이
-- `--reset`: 저장소의 기존 스트림을 비우고 시작
+Render 무료 서버는 파일이 재시작 때 지워지므로 저장소는 Supabase를 씁니다.
 
-AI 레포트를 쓰려면 사이드바에 OpenAI API 키를 입력하거나, `.streamlit/secrets.toml.example`을 `secrets.toml`로 복사해 `OPENAI_API_KEY`를 채웁니다.
+1. Supabase에서 프로젝트를 만들고 SQL Editor에서 `supabase_schema.sql`을 한 번 실행합니다.
+2. Render에서 New > Blueprint로 이 저장소를 고릅니다 (`render.yaml`을 읽습니다). 환경변수에 `SUPABASE_URL`, `SUPABASE_KEY`(anon 키), `OPENAI_API_KEY`를 넣습니다.
+3. 노트북의 `.env`에 `SUPABASE_URL`과 `SUPABASE_SERVICE_KEY`(service_role 키)를 넣고 `python producer.py --reset`을 실행합니다.
 
-## 2. Streamlit Cloud 배포 (Supabase 필요)
+service_role 키는 노트북의 `.env`에만 두고 GitHub이나 Render에는 넣지 않습니다.
+Render 무료 서버는 15분 동안 요청이 없으면 잠들고, 다음 접속 때 깨어나는 데 1분쯤 걸립니다. 발표 전에 미리 한 번 열어 두세요.
 
-Streamlit Cloud에서는 producer를 함께 돌릴 수 없으므로, 웹앱은 Cloud에서, producer는 내 컴퓨터에서 실행하고 둘이 Supabase를 공유합니다.
+알림을 쓰려면 `SLACK_WEBHOOK_URL` 또는 `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, `ALERT_EMAIL_TO`를 환경변수에 넣습니다. 서버가 15초마다 새 경보를 확인해 한 번씩 보냅니다.
 
-1. Supabase에서 프로젝트를 만들고 SQL Editor에서 `supabase_schema.sql`을 실행합니다.
-2. Supabase의 API 설정에서 Project URL, anon(publishable) 키, service_role(secret) 키를 확인합니다.
-3. 이 폴더를 GitHub 저장소에 올립니다. (`secrets.toml`과 `stream.db`는 `.gitignore`로 제외됩니다)
-4. Streamlit Cloud에서 저장소와 `app.py`를 지정해 앱을 만들고, Secrets에 아래를 넣습니다.
+## 탐지 방식
 
-   ```
-   OPENAI_API_KEY = "..."
-   OPENAI_MODEL = "gpt-6.2-sol"
-   SUPABASE_URL = "https://xxxx.supabase.co"
-   SUPABASE_KEY = "anon 키"
-   ```
-
-5. 내 컴퓨터의 `.streamlit/secrets.toml`에 `SUPABASE_URL`과 `SUPABASE_SERVICE_KEY`(service_role 키)를 넣고 `python producer.py --reset`을 실행합니다.
-
-service_role 키는 쓰기 권한이 있으므로 GitHub와 Streamlit Cloud에는 넣지 않습니다.
-
-## 화면
-
-왼쪽 메뉴의 여섯 쪽으로 나뉩니다.
-
-- **대시보드**: 전체 서비스를 한 번에 봅니다. 요약, 평소 범위를 넘은 서비스 수의 추이, 상태 변화 기록, 서비스별 사용률 막대, 전체 서비스의 작은 그래프.
-- **서비스**: 서비스 하나를 깊게 봅니다. 지금 CPU와 메모리 값(상한까지 남은 정도), 지표별 큰 그래프, 그 서비스의 경보와 최근 로그.
-- **경보**: 왼쪽 목록에서 경보를 고르면 오른쪽에 그 경보의 수치와 그래프가 나오고, 아래 탭에서 처리(확인함·해결됨, 담당자, 메모), AI 원인 분석, 관련 로그를 한 화면에서 다룹니다.
-- **로그**: 구간, 수준, 서비스, 검색어로 로그를 찾고 CSV로 저장합니다.
-- **리포트**: 기간 요약(이상 구간 수, 기준 초과 시간, 서비스별 집계)과 저장된 AI 분석 레포트.
-- **설정**: 탐지 기준(방식, K, 집계 단위와 그 성능 평가), 서비스별 기준, 컬럼 매핑, 알림과 AI, 내 데이터로 시험(CSV 업로드).
-
-설정에서 바꾼 값은 '저장'을 눌러야 대시보드와 경보에 적용되고, 저장소에 남아 다시 접속해도 유지됩니다.
-
-## 알림 보내기
-
-새 경보가 생기면 Slack 웹훅과 이메일로 한 번씩 보냅니다. 주소와 비밀번호는 Secrets에 넣습니다.
-
-```
-SLACK_WEBHOOK_URL = "https://hooks.slack.com/services/..."
-SMTP_HOST = "smtp.gmail.com"
-SMTP_USER = "보내는 주소"
-SMTP_PASSWORD = "앱 비밀번호"
-ALERT_EMAIL_TO = "받는 주소"
-```
-
-화면을 처음 열었을 때 지난 경보가 한꺼번에 나가지 않도록, 데이터 시각 기준 최근 15분 안에 시작한 경보만 보냅니다.
-
-## 저장되는 것
-
-경보 처리 내용, 레포트 이력, 서비스별 기준, 컬럼 매핑, 알림 기록은 저장소의 `app_state` 표에 들어갑니다. `producer.py --reset`은 스트림과 경보 처리 내용, 알림 기록을 비우고, 레포트 이력과 서비스별 기준은 남깁니다. Supabase 없이 Streamlit Cloud에서 실행하면 앱이 다시 시작될 때 이 내용이 사라집니다.
-
-## 알아둘 점
-
-- 데이터 시각은 모두 UTC입니다.
-- 이 데이터의 로그는 대부분 장애 주입 기록과 반복 안내문입니다. 장애 구간 200건을 표본으로 확인했을 때 약 78%는 주입 로그 말고 같은 서비스의 다른 로그가 없었습니다. 사이드바의 "장애 주입 로그 제외"를 켜면 AI가 근거 부족으로 판단을 보류하는지 확인할 수 있습니다.
-- CPU 장애는 약 3초로 짧아 1분 단위 수치로는 탐지되지 않습니다.
+과거 데이터를 시간순으로 앞 70%와 뒤 30%로 나누고, 앞 70%에서 서비스별 평소 범위를 정합니다.
+CPU나 메모리가 `중심값 + K × 퍼진 정도`를 넘으면 이상으로 봅니다 (평균·표준편차 또는 중앙값·보정 MAD).
+기본값인 평균·표준편차, K=3의 뒤 30% 성능은 Precision 0.777, Recall 0.579, F1 0.664입니다.

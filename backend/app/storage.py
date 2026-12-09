@@ -14,7 +14,7 @@ import requests
 
 METRIC_COLUMNS = ["time", "service", "cpu_usage", "memory_usage", "is_anomaly", "anomaly_type"]
 LOG_COLUMNS = ["time", "service", "level", "content"]
-DEFAULT_DB = str(Path(__file__).parent / "stream.db")
+DEFAULT_DB = str(Path(__file__).resolve().parents[2] / "stream.db")
 
 
 class SQLiteStore:
