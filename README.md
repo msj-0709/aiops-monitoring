@@ -7,7 +7,9 @@ GAIA MicroSS 데이터의 CPU·메모리 수치로 이상을 탐지하고, 같�
 | 파일 | 역할 |
 |---|---|
 | `app.py` | 웹앱. 저장소를 주기적으로 조회해 탐지 기준을 적용하고 레포트를 만듭니다 |
-| `producer.py` | 과거 데이터를 실제 시간차를 두고 저장소에 넣는 별도 프로세스 |
+| `producer.py` | 서비스 하나의 수집기. 그 서비스의 메트릭 기록과 로그 파일을 읽어 시간차를 두고 저장소에 넣음 |
+| `run_all.py` | 서비스마다 수집기를 하나씩, 서로 다른 프로세스로 띄움 |
+| `setup_services.py` | 합쳐져 있는 과거 데이터를 서비스별 폴더(`services/<서비스>/metrics.csv`, `app.log`)로 나눔 |
 | `detection.py` | 탐지 로직 (평균±K·표준편차, 중앙값±K·보정 MAD, 평가, K값 비교) |
 | `explain.py` | 프롬프트 구성, OpenAI 호출, 로그 인용 검증, 레포트 작성 |
 | `ui.py` | 화면 조각(HTML)과 스타일 |
@@ -29,7 +31,8 @@ streamlit run app.py
 다른 터미널에서:
 
 ```
-python producer.py --reset
+python setup_services.py      # 처음 한 번
+python run_all.py --reset
 ```
 
 기본은 2021-08-29 18:30(UTC)부터 60배속(데이터 1분 = 실제 1초)입니다. 30초쯤 지나면 여러 서비스에서 메모리 장애가 이어집니다.
@@ -57,7 +60,7 @@ Streamlit Cloud에서는 producer를 함께 돌릴 수 없으므로, 웹앱은 C
    SUPABASE_KEY = "anon 키"
    ```
 
-5. 내 컴퓨터의 `.streamlit/secrets.toml`에 `SUPABASE_URL`과 `SUPABASE_SERVICE_KEY`(service_role 키)를 넣고 `python producer.py --reset`을 실행합니다.
+5. 내 컴퓨터의 `.streamlit/secrets.toml`에 `SUPABASE_URL`과 `SUPABASE_SERVICE_KEY`(service_role 키)를 넣고 `python setup_services.py`(처음 한 번)와 `python run_all.py --reset`을 실행합니다.
 
 service_role 키는 쓰기 권한이 있으므로 GitHub와 Streamlit Cloud에는 넣지 않습니다.
 
@@ -97,3 +100,18 @@ ALERT_EMAIL_TO = "받는 주소"
 - 데이터 시각은 모두 UTC입니다.
 - 이 데이터의 로그는 대부분 장애 주입 기록과 반복 안내문입니다. 장애 구간 200건을 표본으로 확인했을 때 약 78%는 주입 로그 말고 같은 서비스의 다른 로그가 없었습니다. 사이드바의 "장애 주입 로그 제외"를 켜면 AI가 근거 부족으로 판단을 보류하는지 확인할 수 있습니다.
 - CPU 장애는 약 3초로 짧아 1분 단위 수치로는 탐지되지 않습니다.
+
+## 수집 구조: 서비스마다 수집기 하나
+
+실제 운영에서는 서비스마다 다른 서버, 다른 경로에 로그가 쌓이고, 서비스마다 수집기(agent)가 따로 붙습니다. 이 프로젝트도 같은 모양입니다.
+
+```
+services/webservice1/app.log, metrics.csv ──▶ producer.py webservice1 ─┐
+services/dbservice1/app.log,  metrics.csv ──▶ producer.py dbservice1  ─┼─▶ 저장소 ◀── 웹앱
+...                                                                    ─┘
+```
+
+- 서비스마다 읽을 파일의 위치는 `services.toml`에 있습니다. 경로를 바꾸거나 `--log`로 지정하면 다른 위치의 로그를 읽습니다.
+- 수집기는 서로 독립적입니다. `python producer.py webservice2`처럼 하나만 띄울 수 있고, 하나를 멈추면 대시보드에서 그 서비스의 값만 멈춥니다.
+- 따로 떠 있는 수집기들이 같은 시점의 데이터를 보내도록 '재생 시계'를 저장소에 적어 두고 함께 봅니다. 나중에 띄운 수집기는 그동안 쌓인 것을 먼저 보내고 합류합니다.
+- 화면의 새 경보 알림을 누르면 `/alarms?alarm=<경보 ID>` 주소로 그 경보가 열립니다.

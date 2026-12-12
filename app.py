@@ -9,6 +9,8 @@
 import os
 import zlib
 
+import json
+
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
@@ -299,7 +301,13 @@ def notify_new_events(events, latest):
     for event in fresh:
         key = event_id(event)
         seen.add(key)
-        st.toast(f"{event['service']}에서 이상을 탐지했습니다 ({event['start']:%H:%M})", icon="🚨")
+        label = f"{event['service']}에서 이상을 탐지했습니다 ({event['start']:%H:%M})"
+        st.toast(label, icon="🚨")
+        # 알림을 누르면 그 경보로 갈 수 있도록 알림 글과 경보를 짝지어 둠 (make_toasts_clickable에서 사용)
+        targets = st.session_state.setdefault("toast_targets", {})
+        targets[label] = key
+        for old in list(targets)[:-8]:
+            targets.pop(old, None)
         # 화면 알림은 누를 수 없으므로, 대시보드 위쪽에 그 경보로 바로 가는 버튼을 띄울 수 있게 기억해 둠
         st.session_state["new_alarm"] = {"id": key, "service": event["service"], "start": f"{event['start']:%H:%M}",
                                          "metric": ui.METRIC_LABELS.get(event["peak_metric"], event["peak_metric"])}
@@ -312,6 +320,43 @@ def notify_new_events(events, latest):
                 store().put_state("notified", key, {"service": event["service"], "start": str(event["start"]), "results": results})
             except Exception:
                 pass
+
+
+def make_toasts_clickable():
+    """화면 알림을 누르면 그 경보의 화면으로 이동하게 함.
+
+    Streamlit의 알림은 누를 수 없게 만들어져 있어, 작은 스크립트로 알림에 클릭 동작을 붙입니다.
+    스크립트가 막힌 환경에서는 아무 일도 일어나지 않고, 대시보드 위쪽의 '이 경보 보기' 버튼은 그대로 쓸 수 있습니다."""
+    targets = st.session_state.get("toast_targets")
+    if not targets:
+        return
+    try:
+        import streamlit.components.v1 as components
+    except Exception:
+        return
+    components.html("""<script>
+const targets = %s;
+const page = window.parent;
+function wire() {
+  page.document.querySelectorAll('[data-testid="stToast"]').forEach((toast) => {
+    if (toast.dataset.alarmWired) return;
+    const text = toast.innerText || "";
+    for (const [label, alarm] of Object.entries(targets)) {
+      if (!text.includes(label)) continue;
+      toast.dataset.alarmWired = "1";
+      toast.style.cursor = "pointer";
+      toast.title = "눌러서 이 경보 보기";
+      toast.addEventListener("click", (event) => {
+        if (event.target.closest("button")) return;  // 닫기(X) 버튼은 그대로 닫기만
+        const base = page.location.pathname.replace(/\\/(dashboard|service|alarms|logs|reports|settings)?\\/?$/, "");
+        page.location.href = base + "/alarms?alarm=" + encodeURIComponent(alarm);
+      });
+    }
+  });
+}
+wire();
+setInterval(wire, 400);
+</script>""" % json.dumps(targets, ensure_ascii=False), height=0)
 
 
 def new_alarm_banner():
@@ -342,7 +387,7 @@ def dashboard_live():
         return
     if detected.empty:
         html(ui.topbar(None, store().name, window))
-        st.info("아직 들어온 데이터가 없습니다. 다른 터미널에서 `python producer.py --reset`을 실행하면 이 화면이 채워집니다.")
+        st.info("아직 들어온 데이터가 없습니다. 다른 터미널에서 `python run_all.py --reset`을 실행하면 이 화면이 채워집니다.")
         return
 
     latest = detected["time"].max()
@@ -352,6 +397,7 @@ def dashboard_live():
     muted = [s for s, v in service_settings().items() if v.get("muted")]
     html(ui.topbar(latest, store().name, window))
     new_alarm_banner()
+    make_toasts_clickable()
     html(ui.summary(detected, events, criteria_text, open_count))
 
     # 전체 추이: 시점마다 평소 범위를 넘은 서비스가 몇 개였는지
@@ -1080,11 +1126,12 @@ def page_settings():
         st.error(f"저장소 상태를 읽지 못했습니다: {error}")
     with st.expander("데이터를 흘려보내는 방법"):
         st.markdown("""
-`producer.py`가 과거 데이터를 실제 시간차를 두고 저장소에 넣고, 이 웹앱은 저장소를 주기적으로 조회합니다.
+서비스마다 수집기(`producer.py`)가 하나씩 떠서 자기 서비스의 메트릭과 로그 파일을 읽어 저장소에 넣고, 이 웹앱은 저장소를 주기적으로 조회합니다.
 
 ```
-python producer.py --reset                 # 2021-08-29 18:30부터 60배속
-python producer.py --reset --speed 20      # 더 천천히
+python setup_services.py                   # 처음 한 번: 서비스별 폴더 만들기
+python run_all.py --reset                  # 모든 서비스의 수집기를 각각 실행
+python producer.py webservice2             # 서비스 하나의 수집기만 실행
 ```
 
 Supabase를 쓰는 경우 producer를 실행하는 컴퓨터에도 `SUPABASE_URL`과 `SUPABASE_SERVICE_KEY`가 필요합니다. 자세한 내용은 README를 보세요.
@@ -1099,10 +1146,20 @@ PAGES = [("대시보드", page_dashboard, ":material/dashboard:"), ("서비스",
          ("로그", page_logs, ":material/list_alt:"), ("리포트", page_reports, ":material/bar_chart:"),
          ("설정", page_settings, ":material/settings:")]
 
+# 주소로 화면을 바로 열 수 있게 화면마다 고정된 경로를 줌 (예: /alarms?alarm=<경보 ID>)
+PAGE_PATHS = {"대시보드": "dashboard", "서비스": "service", "경보": "alarms", "로그": "logs", "리포트": "reports", "설정": "settings"}
+try:
+    linked_alarm = st.query_params.get("alarm")
+    if linked_alarm:
+        st.session_state["alarm_pick"] = linked_alarm
+        del st.query_params["alarm"]
+except Exception:
+    pass
+
 PAGE_OBJECTS = {}
 if hasattr(st, "navigation") and hasattr(st, "Page"):
     for i, (title, function, icon) in enumerate(PAGES):
-        PAGE_OBJECTS[title] = st.Page(function, title=title, icon=icon, default=(i == 0))
+        PAGE_OBJECTS[title] = st.Page(function, title=title, icon=icon, url_path=PAGE_PATHS[title], default=(i == 0))
     navigation = st.navigation(list(PAGE_OBJECTS.values()))
     navigation.run()
 else:
