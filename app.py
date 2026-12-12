@@ -300,6 +300,9 @@ def notify_new_events(events, latest):
         key = event_id(event)
         seen.add(key)
         st.toast(f"{event['service']}에서 이상을 탐지했습니다 ({event['start']:%H:%M})", icon="🚨")
+        # 화면 알림은 누를 수 없으므로, 대시보드 위쪽에 그 경보로 바로 가는 버튼을 띄울 수 있게 기억해 둠
+        st.session_state["new_alarm"] = {"id": key, "service": event["service"], "start": f"{event['start']:%H:%M}",
+                                         "metric": ui.METRIC_LABELS.get(event["peak_metric"], event["peak_metric"])}
         # 화면을 처음 열었을 때 지난 경보가 한꺼번에 나가지 않도록, 최근 15분 안에 시작한 것만 외부로 전송
         recent = latest - event["start"] <= pd.Timedelta(minutes=15)
         if channels_on and recent and key not in notified:
@@ -309,6 +312,22 @@ def notify_new_events(events, latest):
                 store().put_state("notified", key, {"service": event["service"], "start": str(event["start"]), "results": results})
             except Exception:
                 pass
+
+
+def new_alarm_banner():
+    """방금 탐지된 경보를 알리고, 누르면 그 경보의 처리·원인 분석 화면으로 바로 이동."""
+    alarm = st.session_state.get("new_alarm")
+    if not alarm:
+        return
+    text_col, go_col, close_col = st.columns([6, 2, 1])
+    text_col.warning(f"새 경보: {alarm['service']}의 {alarm['metric']} 사용률이 평소 범위를 넘었습니다 ({alarm['start']} 탐지)", icon="🚨")
+    if go_col.button("이 경보 보기", key="new_alarm_go", type="primary", use_container_width=True):
+        st.session_state["goto_alarm"] = alarm["id"]
+        st.session_state.pop("new_alarm", None)
+        st.rerun()  # 화면 전체를 다시 그려 page_dashboard에서 경보 화면으로 넘어감
+    if close_col.button("닫기", key="new_alarm_close", use_container_width=True):
+        st.session_state.pop("new_alarm", None)
+        st.rerun()
 
 
 # ----------------------------------------------------------------------------
@@ -331,7 +350,9 @@ def dashboard_live():
     states = incident_states()
     open_count = sum(states.get(event_id(e), {}).get("status", "열림") == "열림" for _, e in events.iterrows())
     muted = [s for s, v in service_settings().items() if v.get("muted")]
-    html(ui.topbar(latest, store().name, window) + ui.gap() + ui.summary(detected, events, criteria_text, open_count))
+    html(ui.topbar(latest, store().name, window))
+    new_alarm_banner()
+    html(ui.summary(detected, events, criteria_text, open_count))
 
     # 전체 추이: 시점마다 평소 범위를 넘은 서비스가 몇 개였는지
     recent = detected[detected["time"] >= latest - pd.Timedelta(minutes=window)]
@@ -358,6 +379,10 @@ def dashboard_live():
 
 
 def page_dashboard():
+    target_alarm = st.session_state.pop("goto_alarm", None)
+    if target_alarm and "경보" in PAGE_OBJECTS and hasattr(st, "switch_page"):
+        st.session_state["alarm_pick"] = target_alarm
+        st.switch_page(PAGE_OBJECTS["경보"])
     dashboard_live()
     # 서비스 하나를 자세히 보려면 '서비스' 쪽으로 이동
     pick_col, go_col, _ = st.columns([3, 2, 4])
