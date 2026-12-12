@@ -7,6 +7,7 @@
 import json
 import os
 import sqlite3
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -98,10 +99,22 @@ class SupabaseStore:
     def __init__(self, url, key):
         self.base = url.rstrip("/") + "/rest/v1"
         self.headers = {"apikey": key, "Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+        self.session = requests.Session()  # 연결을 재사용: 요청마다 새로 연결하면 느리고, 연결이 끊길 일도 많아짐
 
     def _request(self, method, table, params=None, json=None, extra_headers=None):
         headers = {**self.headers, **(extra_headers or {})}
-        response = requests.request(method, f"{self.base}/{table}", params=params, json=json, headers=headers, timeout=30)
+        url = f"{self.base}/{table}"
+        for attempt in range(5):
+            try:
+                response = self.session.request(method, url, params=params, json=json, headers=headers, timeout=30)
+                break
+            except (requests.ConnectionError, requests.Timeout):
+                # 네트워크가 잠깐 끊긴 경우: 연결을 새로 맺고 조금 기다렸다가 다시 시도
+                if attempt == 4:
+                    raise
+                self.session.close()
+                self.session = requests.Session()
+                time.sleep(2 ** attempt)
         if not response.ok:
             raise RuntimeError(f"Supabase {method} {table} 실패 ({response.status_code}): {response.text[:300]}")
         return response
