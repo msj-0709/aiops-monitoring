@@ -447,7 +447,7 @@ def service_live():
             "내용": f"{ui.METRIC_LABELS.get(e['peak_metric'], e['peak_metric'])} {ui.pct(e['peak_value'])}",
             "처리": ui.status(STATE_KIND[states.get(event_id(e), {}).get('status', '열림')], states.get(event_id(e), {}).get("status", "열림")),
         } for _, e in own_events.head(8).iterrows()])
-        html(ui.data_table(f"이 서비스의 경보 ({len(own_events)})", alarm_rows, "처리와 원인 분석은 '경보' 메뉴에서 합니다.",
+        html(ui.data_table(f"이 서비스의 경보 ({len(own_events)})", alarm_rows, "처리와 원인 분석은 '경보' 메뉴에서 합니다.", html=("처리",),
                            empty="이 서비스에서 탐지된 경보가 없습니다."))
         try:
             logs = store().fetch_logs(latest - pd.Timedelta(minutes=span), latest + pd.Timedelta(minutes=1), limit=3000)
@@ -874,7 +874,7 @@ def settings_services():
     with left:
         view = pd.DataFrame([{"서비스": s, "K": f"{settings_now[s]['k']:g}" if settings_now.get(s, {}).get("k") else f"기본값 ({k:g})",
                               "알림": ui.status("na", "끔") if settings_now.get(s, {}).get("muted") else ui.status("ok", "켬")} for s in known])
-        html(ui.data_table("서비스별 기준", view, "서비스마다 K를 따로 정하거나 알림을 끌 수 있습니다.", numeric=("K",)))
+        html(ui.data_table("서비스별 기준", view, "서비스마다 K를 따로 정하거나 알림을 끌 수 있습니다.", numeric=("K",), html=("알림",)))
     with right:
         target = st.selectbox("바꿀 서비스", known, key="setting_service")
         saved_setting = settings_now.get(target, {})
@@ -926,7 +926,7 @@ def settings_mapping():
         st.warning("같은 컬럼을 두 역할에 골랐습니다: " + ", ".join(duplicated))
     checked = check_mapping(raw_sample, chosen)
     problems = sum("ao-st alarm" in str(v) for v in checked["점검"])
-    html(ui.data_table("매핑 점검", checked, f"최근 {len(raw_sample)}행으로 각 컬럼이 역할에 맞게 읽히는지 확인했습니다.", wrap=("점검",)))
+    html(ui.data_table("매핑 점검", checked, f"최근 {len(raw_sample)}행으로 각 컬럼이 역할에 맞게 읽히는지 확인했습니다.", wrap=("점검",), html=("점검",)))
     with st.expander("매핑 결과 미리보기"):
         try:
             mapped = apply_mapping(raw_sample, chosen, ALL_METRICS).tail(5)
@@ -960,7 +960,7 @@ def settings_notify_ai():
         channels = pd.DataFrame([
             {"채널": "Slack 웹훅", "상태": ui.status("ok", "설정됨") if WEBHOOK_URL else ui.status("na", "설정 안 됨")},
             {"채널": "이메일", "상태": ui.status("ok", "설정됨") if EMAIL_CONFIG else ui.status("na", "설정 안 됨")}])
-        html(ui.data_table("알림 채널", channels, "새 경보가 생기면 설정된 채널로 한 번씩 보냅니다. 주소와 비밀번호는 Secrets에 넣습니다 (README 참고)."))
+        html(ui.data_table("알림 채널", channels, "새 경보가 생기면 설정된 채널로 한 번씩 보냅니다. 주소와 비밀번호는 Secrets에 넣습니다 (README 참고).", html=("상태",)))
         st.checkbox("새 경보를 알림 채널로 보내기", value=True, key="notify_on")
         if st.button("시험 알림 보내기", key="notify_test", disabled=not (WEBHOOK_URL or EMAIL_CONFIG)):
             for result in notify.send_alert("[시험] 서비스 모니터링에서 보낸 시험 알림입니다.", WEBHOOK_URL, EMAIL_CONFIG, subject="[시험] 서비스 모니터링 알림"):

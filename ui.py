@@ -165,8 +165,11 @@ def status(kind, text):
     return Html(f'<span class="ao-st {kind}">{ICONS[kind]}{escape(text)}</span>')
 
 
-def data_table(title, df, description="", numeric=(), wrap=(), empty="표시할 내용이 없습니다."):
-    """일반 표. numeric 컬럼은 오른쪽 정렬, wrap 컬럼은 줄바꿈 허용."""
+def data_table(title, df, description="", numeric=(), wrap=(), empty="표시할 내용이 없습니다.", html=()):
+    """일반 표. numeric 컬럼은 오른쪽 정렬, wrap 컬럼은 줄바꿈 허용.
+
+    html 컬럼의 값은 status()로 만든 HTML이라 그대로 넣습니다. (pandas가 문자열 컬럼을 일반 문자열로 바꾸면
+    Html 표시가 사라져 태그가 글자로 보이므로, 컬럼 이름으로 따로 알려 줍니다.)"""
     if df is None or len(df) == 0:
         return container(title, f'<div class="ao-empty">{escape(empty)}</div>', description)
     head = "".join(f'<th class="{"num" if c in numeric else ""}">{escape(str(c))}</th>' for c in df.columns)
@@ -175,7 +178,7 @@ def data_table(title, df, description="", numeric=(), wrap=(), empty="표시할 
         cells = ""
         for column, value in zip(df.columns, record):
             cls = "num" if column in numeric else ("wrap" if column in wrap else "")
-            text = value if isinstance(value, Html) else escape("" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value))
+            text = value if isinstance(value, Html) or column in html else escape("" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value))
             cells += f'<td class="{cls}">{text}</td>'
         rows.append(f"<tr>{cells}</tr>")
     return container(title, f'<table class="ao-table"><tr>{head}</tr>{"".join(rows)}</table>', description)
