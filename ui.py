@@ -28,6 +28,10 @@ CSS = f"""
 html, body, .stApp, [class*="st-"], button, input, textarea {{
   font-family: 'Open Sans', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
 }}
+/* 위 규칙이 Streamlit의 아이콘 글꼴까지 바꾸면 아이콘이 'dashboard' 같은 글자로 보이므로 되돌림 */
+[data-testid="stIconMaterial"], [class*="material-symbols"], [class*="material-icons"] {{
+  font-family: 'Material Symbols Rounded', 'Material Symbols Outlined', 'Material Icons' !important;
+}}
 .block-container {{ padding-top: 2.6rem; max-width: 1360px; }}
 [data-testid="stPlotlyChart"] {{ background: {SURFACE}; border: 1px solid {LINE}; border-radius: 12px; padding: 6px 8px; }}
 .stButton button, .stDownloadButton button {{ border-radius: 20px; font-weight: 700; }}
