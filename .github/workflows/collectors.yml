@@ -1,0 +1,88 @@
+# 수집기를 내 컴퓨터 대신 GitHub의 서버에서 실행합니다.
+# GitHub 저장소 > Actions > "수집기 실행" > Run workflow 버튼으로 시작합니다 (휴대폰에서도 가능).
+# 서비스마다 서로 다른 서버(작업)가 하나씩 떠서 그 서비스의 수집기만 돌립니다.
+#
+# 처음 한 번: 저장소 Settings > Secrets and variables > Actions 에 두 값을 넣어 둡니다.
+#   SUPABASE_URL          예: https://xxxx.supabase.co
+#   SUPABASE_SERVICE_KEY  Supabase의 Secret key
+name: 수집기 실행
+
+on:
+  workflow_dispatch:
+    inputs:
+      services:
+        description: "수집할 서비스 (쉼표로 구분, all이면 전체)"
+        default: "webservice2,logservice1"
+      speed:
+        description: "배속 (30이면 데이터 1분이 실제 2초, 4시간 분량에 8분)"
+        default: "30"
+      minutes:
+        description: "재생할 데이터 길이(분)"
+        default: "240"
+
+permissions:
+  contents: read
+
+env:
+  SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+  SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+
+jobs:
+  prepare:
+    name: 저장소 비우고 재생 시계 시작
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.list.outputs.services }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install pandas requests
+      - name: 서비스 목록 확인
+        id: list
+        env:
+          WANTED: ${{ inputs.services }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          known = ["dbservice1", "dbservice2", "logservice1", "logservice2", "mobservice1", "mobservice2",
+                   "redisservice1", "redisservice2", "webservice1", "webservice2"]
+          wanted = [s.strip() for s in os.environ["WANTED"].split(",") if s.strip()]
+          chosen = known if wanted in ([], ["all"]) else wanted
+          unknown = [s for s in chosen if s not in known]
+          if unknown:
+              raise SystemExit("없는 서비스입니다: " + ", ".join(unknown))
+          print("services=" + json.dumps(chosen))
+          PY
+      - name: 저장소 비우기와 재생 시계 시작
+        env:
+          SPEED: ${{ inputs.speed }}
+          MINUTES: ${{ inputs.minutes }}
+        run: |
+          test -n "$SUPABASE_URL" && test -n "$SUPABASE_SERVICE_KEY" || { echo "저장소 Settings > Secrets 에 SUPABASE_URL과 SUPABASE_SERVICE_KEY를 넣어 주세요."; exit 1; }
+          python producer.py --reset --speed "$SPEED" --minutes "$MINUTES"
+
+  collector:
+    name: 수집기 (${{ matrix.service }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false   # 수집기 하나가 죽어도 나머지는 계속
+      matrix:
+        service: ${{ fromJson(needs.prepare.outputs.services) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install pandas requests
+      - name: 서비스별 폴더 만들기
+        run: python setup_services.py
+      - name: ${{ matrix.service }} 수집기 실행
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: python producer.py "$SERVICE"
