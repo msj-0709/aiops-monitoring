@@ -115,3 +115,17 @@ services/dbservice1/app.log,  metrics.csv ──▶ producer.py dbservice1  ─�
 - 수집기는 서로 독립적입니다. `python producer.py webservice2`처럼 하나만 띄울 수 있고, 하나를 멈추면 대시보드에서 그 서비스의 값만 멈춥니다.
 - 따로 떠 있는 수집기들이 같은 시점의 데이터를 보내도록 '재생 시계'를 저장소에 적어 두고 함께 봅니다. 나중에 띄운 수집기는 그동안 쌓인 것을 먼저 보내고 합류합니다.
 - 화면의 새 경보 알림을 누르면 `/alarms?alarm=<경보 ID>` 주소로 그 경보가 열립니다.
+
+## 시연 실행 (윈도우)
+
+노트북마다 한 번만 저장소 주소와 키를 등록합니다. 등록한 뒤에는 명령 프롬프트를 새로 엽니다.
+
+```
+setx SUPABASE_URL "https://<프로젝트>.supabase.co"
+setx SUPABASE_SERVICE_KEY "<Supabase의 Secret key>"
+```
+
+그다음부터는 `start_demo.bat`을 더블클릭하면 됩니다. 저장소를 비우고, 서비스마다 창을 하나씩 열어 그 서비스의 수집기를 실행합니다.
+기본은 `webservice2`와 `logservice1`이고, `start_demo.bat webservice1 dbservice1`처럼 바꿀 수 있습니다.
+
+노트북을 쓸 수 없을 때는 GitHub의 Actions 탭에서 "수집기 실행"을 눌러 같은 수집기를 GitHub의 서버에서 돌릴 수 있습니다.
