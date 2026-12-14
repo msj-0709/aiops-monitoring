@@ -203,13 +203,20 @@ def note(text):
     return f'<div class="ao ao-note">{escape(text)}</div>'
 
 
-def topbar(latest, backend, window):
-    """상단 막대: 화면 이름, 수신 상태, 조회 구간, 최신 데이터 시각."""
+def topbar(latest, backend, window, receiving=True):
+    """상단 막대: 화면 이름, 수신 상태, 조회 구간, 최신 데이터 시각.
+
+    receiving: True면 새 데이터가 들어오는 중, False면 한동안 새 데이터가 없음, None이면 아직 판단 전."""
     if latest is None:
         live = '<span><i class="ao-dot off"></i>데이터 대기 중</span>'
         clock = ""
     else:
-        live = '<span><i class="ao-dot"></i>실시간 수신 중</span>'
+        if receiving:
+            live = '<span><i class="ao-dot"></i>실시간 수신 중</span>'
+        elif receiving is None:
+            live = '<span><i class="ao-dot off"></i>수신 확인 중</span>'
+        else:
+            live = '<span><i class="ao-dot off"></i>수신 멈춤 (새 데이터 없음)</span>'
         clock = f'<span>데이터 시각 <b>{latest:%Y-%m-%d %H:%M}</b> UTC</span>'
     return (f'<div class="ao ao-top"><div class="name">MicroSS 서비스 모니터링</div>'
             f'<div class="right">{live}<span>최근 {int(window)}분</span><span>{escape(backend)}</span>{clock}</div></div>')

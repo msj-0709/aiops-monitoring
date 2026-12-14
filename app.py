@@ -7,6 +7,7 @@
 경보 하나를 고르면 그래프, 처리, 원인 분석, 관련 로그를 한 화면에서 봅니다.
 """
 import os
+import time
 import zlib
 
 import json
@@ -289,8 +290,10 @@ def incident_states():
 
 def notify_new_events(events, latest):
     """새 경보를 화면 알림과 외부 채널로 한 번씩만 보냄."""
+    # 화면을 처음 열었을 때 이미 있던 경보는 '새 경보'가 아니므로 화면 알림을 띄우지 않음
+    first_look = "seen_events" not in st.session_state
     seen = st.session_state.setdefault("seen_events", set())
-    fresh = [e for _, e in events.iterrows() if event_id(e) not in seen]
+    fresh = [e for _, e in events.sort_values("start").iterrows() if event_id(e) not in seen] if len(events) else []
     if not fresh:
         return
     channels_on = bool(WEBHOOK_URL or EMAIL_CONFIG) and st.session_state.get("notify_on", True)
@@ -301,16 +304,17 @@ def notify_new_events(events, latest):
     for event in fresh:
         key = event_id(event)
         seen.add(key)
-        label = f"{event['service']}에서 이상을 탐지했습니다 ({event['start']:%H:%M})"
-        st.toast(label, icon="🚨")
-        # 알림을 누르면 그 경보로 갈 수 있도록 알림 글과 경보를 짝지어 둠 (make_toasts_clickable에서 사용)
-        targets = st.session_state.setdefault("toast_targets", {})
-        targets[label] = key
-        for old in list(targets)[:-8]:
-            targets.pop(old, None)
-        # 화면 알림은 누를 수 없으므로, 대시보드 위쪽에 그 경보로 바로 가는 버튼을 띄울 수 있게 기억해 둠
-        st.session_state["new_alarm"] = {"id": key, "service": event["service"], "start": f"{event['start']:%H:%M}",
-                                         "metric": ui.METRIC_LABELS.get(event["peak_metric"], event["peak_metric"])}
+        if not first_look:
+            label = f"{event['service']}에서 이상을 탐지했습니다 ({event['start']:%H:%M})"
+            st.toast(label, icon="🚨")
+            # 알림을 누르면 그 경보로 갈 수 있도록 알림 글과 경보를 짝지어 둠 (make_toasts_clickable에서 사용)
+            targets = st.session_state.setdefault("toast_targets", {})
+            targets[label] = key
+            for old in list(targets)[:-8]:
+                targets.pop(old, None)
+            # 대시보드 위쪽에 가장 최근 경보로 바로 가는 버튼을 띄울 수 있게 기억해 둠
+            st.session_state["new_alarm"] = {"id": key, "service": event["service"], "start": f"{event['start']:%H:%M}",
+                                             "metric": ui.METRIC_LABELS.get(event["peak_metric"], event["peak_metric"])}
         # 화면을 처음 열었을 때 지난 경보가 한꺼번에 나가지 않도록, 최근 15분 안에 시작한 것만 외부로 전송
         recent = latest - event["start"] <= pd.Timedelta(minutes=15)
         if channels_on and recent and key not in notified:
@@ -320,6 +324,25 @@ def notify_new_events(events, latest):
                 store().put_state("notified", key, {"service": event["service"], "start": str(event["start"]), "results": results})
             except Exception:
                 pass
+
+
+def is_receiving(latest):
+    """새 데이터가 들어오고 있는지. 최신 데이터 시각이 한동안 그대로면 수집기가 멈춘 것으로 봄.
+
+    True: 들어오는 중, False: 멈춤, None: 화면을 막 열어 아직 판단할 수 없음."""
+    now = time.time()
+    watch = st.session_state.get("receive_watch")
+    if watch is None:
+        st.session_state["receive_watch"] = {"latest": latest, "changed": None, "opened": now}
+        return None
+    if latest != watch["latest"]:
+        watch.update(latest=latest, changed=now)
+        return True
+    quiet_for = now - (watch["changed"] or watch["opened"])
+    limit = max(15, 6 * refresh)
+    if quiet_for < limit:
+        return True if watch["changed"] else None
+    return False
 
 
 def make_toasts_clickable():
@@ -395,7 +418,7 @@ def dashboard_live():
     states = incident_states()
     open_count = sum(states.get(event_id(e), {}).get("status", "열림") == "열림" for _, e in events.iterrows())
     muted = [s for s, v in service_settings().items() if v.get("muted")]
-    html(ui.topbar(latest, store().name, window))
+    html(ui.topbar(latest, store().name, window, is_receiving(latest)))
     new_alarm_banner()
     make_toasts_clickable()
     html(ui.summary(detected, events, criteria_text, open_count))
