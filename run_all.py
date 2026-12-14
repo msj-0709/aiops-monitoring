@@ -13,7 +13,8 @@ import sys
 import time
 from pathlib import Path
 
-from producer import CONFIG, DEFAULT_MINUTES, DEFAULT_SPEED, DEFAULT_START, load_secrets_file, new_clock, read_toml
+from producer import (CONFIG, DEFAULT_MINUTES, DEFAULT_SPEED, DEFAULT_START, join_clock, load_secrets_file, new_clock,
+                      read_toml)
 from storage import get_store
 
 ROOT = Path(__file__).parent
@@ -42,8 +43,12 @@ def main():
     print(f"저장소: {store.name}")
     if args.reset:
         store.reset()
-        print("저장소를 비웠습니다.")
-    new_clock(store, args.start, args.minutes, args.speed)  # 모든 수집기가 같이 볼 재생 시계
+        new_clock(store, args.start, args.minutes, args.speed)  # 모든 수집기가 같이 볼 재생 시계
+        print("저장소를 비우고 재생 시계를 새로 시작했습니다.")
+    else:
+        # 다른 컴퓨터에서 이미 돌고 있는 재생 시계가 있으면 거기에 합류 (없거나 끝났으면 새로 시작)
+        _, created = join_clock(store, args.start, args.minutes, args.speed)
+        print("재생 시계를 새로 시작했습니다." if created else "이미 돌고 있는 재생 시계에 합류합니다.")
     print(f"수집기 {len(services)}개를 띄웁니다: {', '.join(services)}")
     children = {name: subprocess.Popen([sys.executable, str(ROOT / "producer.py"), name], cwd=ROOT) for name in services}
     try:
