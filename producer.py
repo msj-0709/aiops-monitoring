@@ -104,6 +104,21 @@ def join_clock(store, start, minutes, speed):
     return new_clock(store, start, minutes, speed), True
 
 
+def already_sent_until(store, service, clock):
+    """이 서비스가 이번 재생에서 이미 보낸 마지막 데이터 시각. 다시 띄웠을 때 같은 값을 두 번 보내지 않기 위함."""
+    try:
+        rows = store.fetch_metrics(limit=8000)
+        mine = rows[rows["service"] == service]
+        if len(mine) == 0:
+            return None
+        last = pd.to_datetime(mine["time"], utc=True).max().tz_convert(None)
+        if pd.Timestamp(clock["start"]) <= last <= clock_end(clock):
+            return last
+    except Exception:
+        pass
+    return None
+
+
 def run_service(store, service, metrics_path, log_path, clock, report=print):
     """재생 시계에 맞춰 이 서비스의 메트릭과 로그를 보냄. 보낸 (메트릭 행 수, 로그 줄 수)를 돌려줌."""
     metrics = pd.read_csv(metrics_path, parse_dates=["time"])
@@ -112,6 +127,10 @@ def run_service(store, service, metrics_path, log_path, clock, report=print):
     metrics = metrics[(metrics["time"] > sent_until) & (metrics["time"] < end)].sort_values("time")
     logs = [row for row in read_log_file(log_path) if sent_until < row[0] < end]
     report(f"[{service}] 메트릭 {metrics_path}, 로그 {log_path}")
+    resumed = already_sent_until(store, service, clock)
+    if resumed is not None:
+        sent_until = max(sent_until, resumed)  # 멈췄다가 다시 띄운 경우: 이미 보낸 다음부터 이어서 보냄
+        report(f"[{service}] {resumed:%H:%M}까지는 이미 보냈습니다. 그다음부터 이어서 보냅니다.")
     report(f"[{service}] 지금 데이터 시각은 {data_time(clock):%Y-%m-%d %H:%M}입니다. {end:%H:%M}까지 {clock['speed']:g}배속으로 보냅니다.")
     sent_metrics = sent_logs = 0
     while True:
