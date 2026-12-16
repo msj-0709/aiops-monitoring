@@ -101,6 +101,24 @@ def call_openai(messages, model, api_key):
     return response.choices[0].message.content
 
 
+def call_anthropic(messages, model, api_key):
+    """Claude API 호출. 별도 라이브러리 없이 requests로 보냄."""
+    import requests
+    system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+    turns = [{"role": m["role"], "content": m["content"]} for m in messages if m["role"] != "system"]
+    response = requests.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={"x-api-key": api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+        json={"model": model, "max_tokens": 2000, "system": system, "messages": turns}, timeout=90)
+    if response.status_code != 200:
+        try:
+            detail = response.json().get("error", {}).get("message", response.text)
+        except ValueError:
+            detail = response.text
+        raise RuntimeError(f"Claude API 오류 {response.status_code}: {detail[:300]}")
+    return "".join(block.get("text", "") for block in response.json().get("content", []) if block.get("type") == "text")
+
+
 def parse_report(text):
     """모델 응답에서 JSON 부분만 꺼내 dict로 변환."""
     start, end = text.find("{"), text.rfind("}")

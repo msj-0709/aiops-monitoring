@@ -150,11 +150,13 @@ min_points = int(config["detection"]["min_points"])
 refresh = int(config["display"]["refresh"])
 window = int(config["display"]["window"])
 mapping = config["mapping"]
-model = secret("OPENAI_MODEL") or config["ai"]["model"]
+claude_key = secret("ANTHROPIC_API_KEY")  # 있으면 OpenAI 대신 Claude로 원인 분석
+model = (secret("ANTHROPIC_MODEL") or "claude-sonnet-5-5") if claude_key else (secret("OPENAI_MODEL") or config["ai"]["model"])
 exclude_injection = bool(config["ai"]["exclude_injection"])
 pad_minutes = int(config["ai"]["pad_minutes"])
 repeats = int(config["ai"]["repeats"])
-api_key = secret("OPENAI_API_KEY") or st.session_state.get("typed_api_key")
+api_key = claude_key or secret("OPENAI_API_KEY") or st.session_state.get("typed_api_key")
+call_llm = ex.call_anthropic if claude_key else ex.call_openai
 
 center, spread = baseline(minutes, method, metrics)
 gap_minutes = 2 * minutes
@@ -683,10 +685,10 @@ def page_alarms():
             reports = st.session_state.setdefault("reports", {})
             if st.button("AI로 원인 분석하기", type="primary", key="alarm_analyze"):
                 if not api_key:
-                    st.warning("OpenAI API 키가 없습니다. 설정의 '알림과 AI'에서 키를 넣거나 Secrets에 OPENAI_API_KEY를 넣어 주세요.")
+                    st.warning("AI API 키가 없습니다. Secrets에 ANTHROPIC_API_KEY(Claude) 또는 OPENAI_API_KEY를 넣어 주세요.")
                 else:
                     with st.spinner("수치와 로그를 분석하는 중입니다..."):
-                        result = ex.explain(context, logs, lambda messages: ex.call_openai(messages, model, api_key), repeats)
+                        result = ex.explain(context, logs, lambda messages: call_llm(messages, model, api_key), repeats)
                     reports[chosen_id] = {"result": result, "saved": False}
             current = reports.get(chosen_id)
             if current:
@@ -1046,7 +1048,9 @@ def settings_notify_ai():
     with right:
         ai = config["ai"]
         html(ui.container("AI 원인 분석", ui.note("경보에서 'AI로 원인 분석하기'를 누를 때 쓰는 설정입니다.")))
-        new_model = st.text_input("OpenAI 모델", value=ai["model"], key="set_model", disabled=bool(secret("OPENAI_MODEL")),
+        if claude_key:
+            st.caption(f"Claude API 키가 Secrets에 설정되어 있어 Claude로 분석합니다. 모델: {model}")
+        new_model = st.text_input("OpenAI 모델", value=ai["model"], key="set_model", disabled=bool(secret("OPENAI_MODEL")) or bool(claude_key),
                                   help="Secrets에 OPENAI_MODEL이 있으면 그 값을 씁니다")
         if secret("OPENAI_API_KEY"):
             st.caption("OpenAI API 키가 Secrets에 설정되어 있습니다.")
