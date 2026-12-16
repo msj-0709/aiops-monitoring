@@ -50,13 +50,21 @@ def select_logs(logs, service, start, end, pad_minutes=10, exclude_injection=Fal
         window = window[~window["content"].astype(str).str.contains(INJECTION_PATTERN, regex=True)]
     if window.empty:
         return pd.DataFrame(columns=columns)
-    # 숫자만 다른 반복 로그는 한 줄로 묶고 횟수를 남김
-    window["pattern"] = window["content"].astype(str).str.replace(r"\d+", "#", regex=True)
+    # 요청마다 달라지는 값(추적 ID, 토큰, 주소, 숫자)만 다른 반복 로그는 한 줄로 묶고 횟수를 남김
+    window["pattern"] = (window["content"].astype(str)
+                         .str.replace(r"'[^']*'", "'<값>'", regex=True)
+                         .str.replace(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\S*", "<id>", regex=True)
+                         .str.replace(r"=\S+", "=<값>", regex=True)
+                         .str.replace(r"\b[0-9A-Za-z+/_-]{16,}=*", "<id>", regex=True)
+                         .str.replace(r"\d+", "#", regex=True))
     grouped = (window.sort_values("time").groupby(["service", "level", "pattern"], as_index=False)
                .agg(time=("time", "first"), content=("content", "first"), count=("content", "size")))
-    # 이상이 난 서비스의 로그를 먼저, 그다음 시간순
+    grouped["content"] = grouped["content"].astype(str).str.slice(0, 300)
+    # 이상이 난 서비스의 로그를 먼저, 그 안에서는 오류·경고를 먼저 골라 정상 로그가 많아도 밀려나지 않게 함
     grouped["is_target"] = grouped["service"] == service
-    grouped = grouped.sort_values(["is_target", "time"], ascending=[False, True]).head(max_logs).reset_index(drop=True)
+    grouped["severity"] = grouped["level"].astype(str).str.upper().map({"ERROR": 0, "CRITICAL": 0, "WARNING": 1, "WARN": 1}).fillna(2)
+    grouped = grouped.sort_values(["is_target", "severity", "time"], ascending=[False, True, True]).head(max_logs)
+    grouped = grouped.sort_values(["is_target", "time"], ascending=[False, True]).reset_index(drop=True)
     grouped["log_id"] = ["L" + str(i + 1) for i in range(len(grouped))]
     return grouped[columns]
 

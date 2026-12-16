@@ -653,7 +653,7 @@ def page_alarms():
         tab_handle, tab_cause, tab_logs = st.tabs(["처리", "원인 분석", "관련 로그"])
         pad = pd.Timedelta(minutes=pad_minutes + minutes)
         try:
-            raw_logs = store().fetch_logs(pd.Timestamp(event["start"]) - pad, pd.Timestamp(event["end"]) + pad)
+            raw_logs = store().fetch_logs(pd.Timestamp(event["start"]) - pad, pd.Timestamp(event["end"]) + pad, limit=20000)
         except Exception as error:
             raw_logs = pd.DataFrame()
             st.error(f"로그를 읽지 못했습니다: {error}")

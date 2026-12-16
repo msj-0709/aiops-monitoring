@@ -25,6 +25,14 @@ def load_logs():
     return df
 
 
+def load_business_logs():
+    """업무 로그 (GAIA MicroSS business 로그 중 시연 구간만 담아 둔 것, 시각은 UTC). 파일이 없으면 빈 표."""
+    path = DATA_DIR / "business_logs.csv.gz"
+    if not path.exists():
+        return pd.DataFrame(columns=["service", "time", "level", "content"])
+    return pd.read_csv(path, parse_dates=["time"])
+
+
 def aggregate(df, minutes, metrics):
     """집계 단위(분)로 묶어 지표는 평균, 정답 라벨은 최댓값으로 집계."""
     out = df.copy()
