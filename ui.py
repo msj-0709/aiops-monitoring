@@ -24,11 +24,11 @@ METRIC_LABELS = {"cpu_usage": "CPU", "memory_usage": "메모리"}
 
 CSS = f"""
 <style>
-/* 자동 갱신 때 화면이 흐려졌다 돌아오는 깜빡임을 없앰 */
-[data-stale="true"] { opacity: 1 !important; transition: none !important; }
-[data-testid="stElementContainer"], [data-testid="stVerticalBlock"], [data-testid="stPlotlyChart"] { transition: none !important; }
-[data-testid="stStatusWidget"] { visibility: hidden !important; }
 @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&family=Open+Sans:wght@400;600;700&display=swap');
+/* 자동 갱신 때 화면이 흐려졌다 돌아오는 깜빡임을 없앰 */
+[data-stale="true"] {{ opacity: 1 !important; transition: none !important; }}
+[data-testid="stElementContainer"], [data-testid="stVerticalBlock"], [data-testid="stPlotlyChart"] {{ transition: none !important; }}
+[data-testid="stStatusWidget"] {{ visibility: hidden !important; }}
 html, body, .stApp, [class*="st-"], button, input, textarea {{
   font-family: 'Open Sans', 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
 }}
