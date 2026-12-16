@@ -94,6 +94,27 @@ def evaluate(actual, pred):
             "오탐 수": fp, "미탐 수": fn, "정탐 수": tp, "정상 판정 수": tn}
 
 
+def per_service(test, center, spread, k, metrics, k_by_service=None, labels=None):
+    """서비스별 탐지 기준(평소 값, 상한)과 그 서비스만 따로 본 성능."""
+    labels = labels or {}
+    k_by_service = k_by_service or {}
+    detected = detect(test, center, spread, k, metrics, k_by_service)
+    rows = []
+    for service, group in detected.groupby("service"):
+        own_k = float(k_by_service.get(service) or k)
+        row = {"서비스": service, "K": f"{own_k:g}" + (" (따로 지정)" if k_by_service.get(service) else "")}
+        for m in metrics:
+            name = labels.get(m, m)
+            c, s = float(center[m].get(service, float("nan"))), float(spread[m].get(service, float("nan")))
+            row[f"{name} 평소"] = "" if c != c else f"{c:.1%}"
+            row[f"{name} 상한"] = "" if c != c else f"{c + own_k * s:.1%}"
+        score = evaluate(group["is_anomaly"] == 1, group["pred"])
+        row.update({"실제 장애 시점": f"{int((group['is_anomaly'] == 1).sum()):,}", "Precision": f"{score['Precision']:.3f}",
+                    "Recall": f"{score['Recall']:.3f}", "F1": f"{score['F1']:.3f}", "오탐 수": f"{score['오탐 수']:,}"})
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
 def k_comparison(train, test, metrics, ks=(2, 2.5, 3, 3.5, 4)):
     """두 방식 × 여러 K의 성능 비교 표."""
     rows = []

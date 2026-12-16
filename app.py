@@ -906,6 +906,16 @@ def settings_detection():
     evaluated = det.detect(test, new_center, new_spread, new_k, list(new_metrics))
     score = det.evaluate(test["is_anomaly"] == 1, evaluated["pred"])
     html(ui.gap() + ui.score_summary(score, f"앞 70%({cut_time:%Y-%m-%d %H:%M}까지)로 기준을 정하고, 그 뒤 30%({len(test):,}개 시점)로 평가했습니다."))
+    # 서비스별로 나눠 본 기준과 성능
+    try:
+        own_k = {s: v["k"] for s, v in service_settings().items() if v.get("k")}
+        by_service = det.per_service(test, new_center, new_spread, new_k, list(new_metrics), own_k, METRIC_LABELS)
+        numeric = tuple(c for c in by_service.columns if c != "서비스")
+        html(ui.gap() + ui.data_table("서비스별 탐지 기준과 성능", by_service,
+                                      "평소 값과 상한은 서비스마다 따로 계산합니다. 성능은 그 서비스의 뒤 30% 기간만 본 값입니다. "
+                                      "K를 서비스마다 다르게 하려면 '서비스' 탭에서 바꿉니다.", numeric=numeric))
+    except Exception as error:
+        st.caption(f"서비스별 표를 만들지 못했습니다: {error}")
     with st.expander("자세한 평가 보기: 혼동 행렬, 방식과 K값 비교, 날짜별 그래프"):
         comparison = k_table(new_minutes, new_metrics)
         best = comparison.loc[comparison["F1"].idxmax()]
