@@ -909,12 +909,10 @@ def settings_detection():
     with st.expander("자세한 평가 보기: 혼동 행렬, 방식과 K값 비교, 날짜별 그래프"):
         comparison = k_table(new_minutes, new_metrics)
         best = comparison.loc[comparison["F1"].idxmax()]
-        left, right = st.columns([2, 5])
-        with left:
-            html(ui.confusion_table(score))
-        with right:
-            html(ui.k_table(comparison, new_k, f"F1이 가장 높은 기준은 {best['방식']}, K={best['K']:g}입니다 "
-                                               f"(F1 {best['F1']:.3f}, 오탐 {best['오탐 수']:,}건)."))
+        # 확대해서 봐도 잘리지 않도록 옆으로 나란히 두지 않고 위아래로 놓음
+        html(ui.k_table(comparison, new_k, f"F1이 가장 높은 기준은 {best['방식']}, K={best['K']:g}입니다 "
+                                           f"(F1 {best['F1']:.3f}, 오탐 {best['오탐 수']:,}건).")
+             + ui.gap() + ui.confusion_table(score))
         f1_chart = go.Figure()
         for (name, group), color in zip(comparison.groupby("방식", sort=False), [ui.BLUE, ui.ORANGE]):
             f1_chart.add_trace(go.Scatter(x=group["K"], y=group["F1"], mode="lines+markers", name=name,

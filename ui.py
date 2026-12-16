@@ -59,6 +59,9 @@ html, body, .stApp, [class*="st-"], button, input, textarea {{
 .ao-c > .h .t {{ font-size: 18px; font-weight: 700; color: {INK}; }}
 .ao-c > .h .d {{ font-size: 13px; color: {MUTED}; }}
 .ao-c > .b {{ padding: 10px 20px 16px; }}
+/* 화면을 확대해 폭이 좁아지면 표가 잘리지 않고 카드 안에서 좌우로 넘겨 볼 수 있게 함 */
+.ao-c > .b {{ overflow-x: auto; }}
+.ao-c {{ max-width: 100%; }}
 .ao-gap {{ height: 18px; }}
 .ao-page {{ font-size: 24px; font-weight: 700; color: {INK}; margin: 6px 0 2px; }}
 .ao-page-sub {{ font-size: 14px; color: {MUTED}; margin-bottom: 14px; }}
