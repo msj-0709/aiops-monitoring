@@ -82,6 +82,17 @@ html, body, .stApp, [class*="st-"], button, input, textarea {{
 .ao-st.ok {{ color: {GREEN}; }}
 .ao-st.na {{ color: {MUTED}; }}
 
+/* 서비스별 이상 시간표 */
+.ao-tl .row {{ display: flex; align-items: center; gap: 12px; padding: 7px 0; }}
+.ao-tl .nm {{ flex: 0 0 118px; font-size: 14px; font-weight: 600; color: {INK}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+.ao-tl .track {{ position: relative; flex: 1 1 auto; height: 20px; background: #EEF1F4; border-radius: 4px; overflow: hidden; }}
+.ao-tl .track span {{ position: absolute; top: 0; bottom: 0; background: {RED}; }}
+.ao-tl .sum {{ flex: 0 0 74px; text-align: right; font-size: 13px; color: {MUTED}; white-space: nowrap; }}
+.ao-tl .sum.over {{ color: {RED}; font-weight: 700; }}
+.ao-tl .axis {{ display: flex; justify-content: space-between; margin: 2px 86px 0 130px; font-size: 12px; color: {MUTED}; }}
+.ao-tl .key {{ display: flex; gap: 16px; margin-top: 10px; font-size: 12px; color: {MUTED}; }}
+.ao-tl .key i {{ display: inline-block; width: 14px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }}
+
 /* 표 */
 .ao-table {{ width: 100%; border-collapse: collapse; font-size: 14px; color: {INK}; }}
 .ao-table th {{ text-align: left; font-weight: 700; color: {INK}; padding: 8px 14px; border-bottom: 1px solid {LINE}; white-space: nowrap; }}
@@ -350,6 +361,38 @@ def score_summary(score, description):
              ("F1", f"{score['F1']:.3f}"), ("오탐 수", f"{score['오탐 수']:,}")]
     body = '<div class="ao-kv">' + "".join(f'<div><div class="k">{k}</div><div class="v">{v}</div></div>' for k, v in items) + "</div>"
     return container("현재 기준의 성능", body, description)
+
+
+def alarm_timeline(recent, latest, window, step_minutes=1):
+    """서비스마다 한 줄씩, 최근 구간에서 평소 범위를 넘은 시간을 빨간 띠로 표시."""
+    if recent is None or len(recent) == 0:
+        return container("서비스별 이상 발생 시각", '<div class="ao-empty">아직 들어온 데이터가 없습니다.</div>')
+    end = pd.Timestamp(latest) + pd.Timedelta(minutes=step_minutes)
+    start = pd.Timestamp(latest) - pd.Timedelta(minutes=window)
+    span = (end - start).total_seconds()
+    rows = []
+    for service, group in recent.sort_values("time").groupby("service"):
+        times = [pd.Timestamp(t) for t in group.loc[group["pred"].astype(bool), "time"]]
+        bars, run_start, previous = [], None, None
+        for t in times + [None]:
+            if run_start is not None and (t is None or (t - previous).total_seconds() > step_minutes * 60 * 1.5):
+                left = max(0.0, (run_start - start).total_seconds() / span * 100)
+                width = max(0.5, (previous - run_start).total_seconds() / span * 100 + step_minutes * 60 / span * 100)
+                bars.append(f'<span style="left:{left:.2f}%;width:{min(width, 100 - left):.2f}%" '
+                            f'title="{run_start:%H:%M} ~ {previous + pd.Timedelta(minutes=step_minutes):%H:%M}"></span>')
+                run_start = None
+            if t is not None and run_start is None:
+                run_start = t
+            previous = t
+        total = len(times) * step_minutes
+        summary = f'<div class="sum over">이상 {total}분</div>' if total else '<div class="sum">정상</div>'
+        rows.append(f'<div class="row"><div class="nm">{escape(str(service))}</div><div class="track">{"".join(bars)}</div>{summary}</div>')
+    middle = start + (end - start) / 2
+    axis = f'<div class="axis"><span>{start:%H:%M}</span><span>{middle:%H:%M}</span><span>{pd.Timestamp(latest):%H:%M}</span></div>'
+    key = ('<div class="key"><span><i style="background:' + RED + '"></i>평소 범위를 넘은 시간</span>'
+           '<span><i style="background:#EEF1F4"></i>정상</span></div>')
+    return container("서비스별 이상 발생 시각", f'<div class="ao-tl">{"".join(rows)}{axis}{key}</div>',
+                     f"최근 {window}분 동안 어느 서비스가 언제 평소 범위를 넘었는지 보여줍니다. 왼쪽이 과거, 오른쪽 끝이 지금입니다.")
 
 
 def confusion_table(score):

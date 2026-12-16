@@ -90,7 +90,7 @@ def save_config(name, value):
 
 @st.cache_data(ttl=5, show_spinner=False)
 def service_settings():
-    """서비스별 기준: {서비스: {"k": 숫자 또는 None, "muted": bool}}"""
+    """서비스별 기준: {서비스: {"k": 숫자 또는 None, "method": "std"/"mad" 또는 None, "muted": bool}}"""
     try:
         return store().get_state("service_setting")
     except Exception:
@@ -158,7 +158,16 @@ repeats = int(config["ai"]["repeats"])
 api_key = claude_key or secret("OPENAI_API_KEY") or st.session_state.get("typed_api_key")
 call_llm = ex.call_anthropic if claude_key else ex.call_openai
 
-center, spread = baseline(minutes, method, metrics)
+def combined_baseline(minutes_, default_method, metrics_, method_by_service):
+    """기본 방식의 기준에, 방식을 따로 정한 서비스만 그 방식의 기준으로 바꿔 넣음."""
+    base_center, base_spread = baseline(minutes_, default_method, metrics_)
+    overrides = {s: baseline(minutes_, m, metrics_) for s, m in method_by_service.items()
+                 if m in det.METHOD_NAMES and m != default_method}
+    return det.mix_baseline(base_center, base_spread, overrides) if overrides else (base_center, base_spread)
+
+
+center, spread = combined_baseline(minutes, method, metrics,
+                                   {s: v["method"] for s, v in service_settings().items() if v.get("method")})
 gap_minutes = 2 * minutes
 criteria_text = f"{det.METHOD_NAMES[method]}, K={k:g}, 집계 {minutes}분"
 
@@ -425,17 +434,11 @@ def dashboard_live():
     make_toasts_clickable()
     html(ui.summary(detected, events, criteria_text, open_count))
 
-    # 전체 추이: 시점마다 평소 범위를 넘은 서비스가 몇 개였는지
+    # 서비스별 시간표: 어느 서비스가 언제 평소 범위를 넘었는지
     recent = detected[detected["time"] >= latest - pd.Timedelta(minutes=window)]
-    over_count = recent.groupby("time")["pred"].sum()
     trend_col, history_col = st.columns([5, 3])
     with trend_col:
-        trend = go.Figure(go.Bar(x=list(over_count.index), y=over_count.values, marker_color=ui.RED,
-                                 hovertemplate="%{x|%m-%d %H:%M}<br>%{y}개 서비스<extra></extra>"))
-        style_chart(trend, "평소 범위를 넘은 서비스 수", 300)
-        trend.update_yaxes(dtick=1, rangemode="tozero")
-        trend.update_layout(bargap=0)
-        st.plotly_chart(trend, key="fleet_trend")
+        html(ui.alarm_timeline(recent, latest, window, minutes))
     with history_col:
         html(ui.alarm_history(events, latest, gap_minutes, limit=4))
 
@@ -876,44 +879,97 @@ def parse_time(series):
 
 
 def settings_detection():
-    html(ui.note("평소 범위를 어떻게 정할지 고릅니다. 값을 바꾸면 아래 성능이 바로 다시 계산되고, '저장'을 눌러야 대시보드와 경보에 적용됩니다."))
-    c1, c2, c3 = st.columns(3)
+    html(ui.note("평소 범위를 어떻게 정할지 고릅니다. '전체 기본값'은 모든 서비스에 적용되고, 서비스를 고르면 그 서비스만 따로 정할 수 있습니다. "
+                 "값을 바꾸면 아래 성능이 바로 다시 계산되고, '저장'을 눌러야 대시보드와 경보에 적용됩니다."))
     methods = list(det.METHOD_NAMES)
-    new_method = c1.radio("평소 범위를 정하는 방식", methods, index=methods.index(method), format_func=det.METHOD_NAMES.get, key="set_method")
-    new_k = c2.slider("계수 K", min_value=1.5, max_value=5.0, value=k, step=0.5, key="set_k",
-                      help="위쪽 기준 = 중심값 + K × 퍼진 정도. 클수록 오탐은 줄고 미탐은 늘어납니다")
-    new_minutes = c3.selectbox("집계 단위", [1, 5, 10], index=[1, 5, 10].index(minutes), format_func=lambda v: f"{v}분", key="set_minutes")
-    c4, c5 = st.columns([2, 1])
-    new_metrics = c4.multiselect("사용할 지표", ALL_METRICS, default=list(metrics), format_func=METRIC_LABELS.get, key="set_metrics") or ALL_METRICS
-    new_min_points = c5.slider("경보로 볼 최소 연속 시점 수", 1, 5, min_points, key="set_min_points",
-                               help="기준을 한 번만 살짝 넘은 경우를 경보에서 뺍니다")
-    new_metrics = tuple(new_metrics)
-    changed = (new_method, float(new_k), int(new_minutes), new_metrics, int(new_min_points)) != (method, k, minutes, metrics, min_points)
-    if st.button("저장", type="primary", key="set_detection_save", disabled=not changed):
-        try:
-            save_config("detection", {"method": new_method, "k": float(new_k), "metrics": list(new_metrics),
-                                      "minutes": int(new_minutes), "min_points": int(new_min_points)})
-            st.success("탐지 기준을 저장했습니다.")
-            st.rerun()
-        except Exception as error:
-            st.error(f"저장하지 못했습니다: {error}")
-    if changed:
-        st.caption("바꾼 내용이 아직 저장되지 않았습니다. 아래 성능은 바꾼 값으로 계산한 것입니다.")
+    saved_all = dict(service_settings())
+    known = sorted(baseline(minutes, method, metrics)[0].index)
+    everyone = "전체 기본값"
+
+    def target_label(name):
+        if name == everyone:
+            return f"{everyone} (모든 서비스)"
+        own = saved_all.get(name, {})
+        return f"{name}  · 따로 지정됨" if own.get("k") or own.get("method") else name
+    target = st.selectbox("기준을 바꿀 대상", [everyone] + known, format_func=target_label, key="set_target")
+
+    new_method, new_k, new_minutes, new_metrics, new_min_points = method, k, minutes, tuple(metrics), min_points
+    pending = saved_all  # 아래 성능 계산에 쓸 서비스별 기준 (고르는 중인 값 포함)
+    if target == everyone:
+        c1, c2, c3 = st.columns(3)
+        new_method = c1.radio("평소 범위를 정하는 방식", methods, index=methods.index(method), format_func=det.METHOD_NAMES.get, key="set_method")
+        new_k = c2.slider("계수 K", min_value=1.5, max_value=5.0, value=k, step=0.5, key="set_k",
+                          help="위쪽 기준 = 중심값 + K × 퍼진 정도. 클수록 오탐은 줄고 미탐은 늘어납니다")
+        new_minutes = c3.selectbox("집계 단위", [1, 5, 10], index=[1, 5, 10].index(minutes), format_func=lambda v: f"{v}분", key="set_minutes")
+        c4, c5 = st.columns([2, 1])
+        new_metrics = c4.multiselect("사용할 지표", ALL_METRICS, default=list(metrics), format_func=METRIC_LABELS.get, key="set_metrics") or ALL_METRICS
+        new_min_points = c5.slider("경보로 볼 최소 연속 시점 수", 1, 5, min_points, key="set_min_points",
+                                   help="기준을 한 번만 살짝 넘은 경우를 경보에서 뺍니다")
+        new_metrics = tuple(new_metrics)
+        changed = (new_method, float(new_k), int(new_minutes), new_metrics, int(new_min_points)) != (method, k, minutes, metrics, min_points)
+        if st.button("저장", type="primary", key="set_detection_save", disabled=not changed):
+            try:
+                save_config("detection", {"method": new_method, "k": float(new_k), "metrics": list(new_metrics),
+                                          "minutes": int(new_minutes), "min_points": int(new_min_points)})
+                st.success("탐지 기준을 저장했습니다.")
+                st.rerun()
+            except Exception as error:
+                st.error(f"저장하지 못했습니다: {error}")
+        if changed:
+            st.caption("바꾼 내용이 아직 저장되지 않았습니다. 아래 성능은 바꾼 값으로 계산한 것입니다.")
+    else:
+        own = saved_all.get(target, {})
+        follow = "follow"
+        choices = [follow] + methods
+        saved_method = own.get("method") if own.get("method") in methods else follow
+        c1, c2, c3 = st.columns(3)
+        picked = c1.radio(f"{target}의 방식", choices, index=choices.index(saved_method), key=f"svc_method_{target}",
+                          format_func=lambda v: f"기본값 따르기 ({det.METHOD_NAMES[method]})" if v == follow else det.METHOD_NAMES[v])
+        follow_k = c2.checkbox(f"기본 K({k:g})를 그대로 사용", value=not own.get("k"), key=f"svc_follow_k_{target}")
+        own_k = c2.slider(f"{target}의 계수 K", min_value=1.5, max_value=8.0, value=float(own.get("k") or k), step=0.5,
+                          disabled=follow_k, key=f"svc_k_{target}", help="클수록 이 서비스의 경보가 줄어듭니다")
+        muted_now = c3.checkbox("이 서비스의 알림 끄기", value=bool(own.get("muted")), key=f"svc_muted_{target}",
+                                help="점검 중인 서비스처럼 경보를 받고 싶지 않을 때 씁니다")
+        chosen = {"k": None if follow_k else float(own_k), "method": None if picked == follow else picked, "muted": bool(muted_now)}
+        before = {"k": own.get("k") or None, "method": own.get("method") or None, "muted": bool(own.get("muted"))}
+        changed = chosen != before
+        save_col, reset_col, _ = st.columns([1, 2, 5])
+        if save_col.button("저장", type="primary", key=f"svc_save_{target}", disabled=not changed):
+            try:
+                store().put_state("service_setting", target, chosen)
+                service_settings.clear()
+                st.success(f"{target}의 탐지 기준을 저장했습니다.")
+                st.rerun()
+            except Exception as error:
+                st.error(f"저장하지 못했습니다: {error}")
+        if reset_col.button("기본값으로 되돌리기", key=f"svc_reset_{target}", disabled=not (before["k"] or before["method"] or before["muted"])):
+            try:
+                store().put_state("service_setting", target, {"k": None, "method": None, "muted": False})
+                service_settings.clear()
+                st.rerun()
+            except Exception as error:
+                st.error(f"되돌리지 못했습니다: {error}")
+        if changed:
+            st.caption(f"바꾼 내용이 아직 저장되지 않았습니다. 아래 성능은 {target}에 바꾼 값을 넣어 계산한 것입니다.")
+        pending = {**saved_all, target: chosen}
 
     # 고른 값으로 계산한 성능 (과거 데이터의 뒤 30%)
     train, test, cut_time = prepared(new_minutes, new_metrics)
-    new_center, new_spread = baseline(new_minutes, new_method, new_metrics)
-    evaluated = det.detect(test, new_center, new_spread, new_k, list(new_metrics))
+    own_k = {s: v["k"] for s, v in pending.items() if v.get("k")}
+    own_method = {s: v["method"] for s, v in pending.items() if v.get("method") in det.METHOD_NAMES}
+    new_center, new_spread = combined_baseline(new_minutes, new_method, new_metrics, own_method)
+    evaluated = det.detect(test, new_center, new_spread, new_k, list(new_metrics), own_k)
     score = det.evaluate(test["is_anomaly"] == 1, evaluated["pred"])
     html(ui.gap() + ui.score_summary(score, f"앞 70%({cut_time:%Y-%m-%d %H:%M}까지)로 기준을 정하고, 그 뒤 30%({len(test):,}개 시점)로 평가했습니다."))
     # 서비스별로 나눠 본 기준과 성능
     try:
-        own_k = {s: v["k"] for s, v in service_settings().items() if v.get("k")}
-        by_service = det.per_service(test, new_center, new_spread, new_k, list(new_metrics), own_k, METRIC_LABELS)
+        method_names = {s: det.METHOD_NAMES[own_method.get(s, new_method)] + (" (따로 지정)" if s in own_method else "") for s in known}
+        by_service = det.per_service(test, new_center, new_spread, new_k, list(new_metrics), own_k, METRIC_LABELS, method_names)
         numeric = tuple(c for c in by_service.columns if c != "서비스")
         html(ui.gap() + ui.data_table("서비스별 탐지 기준과 성능", by_service,
                                       "평소 값과 상한은 서비스마다 따로 계산합니다. 성능은 그 서비스의 뒤 30% 기간만 본 값입니다. "
-                                      "K를 서비스마다 다르게 하려면 '서비스' 탭에서 바꿉니다.", numeric=numeric))
+                                      "위의 '기준을 바꿀 대상'에서 서비스를 고르면 그 서비스만 방식과 K를 바꿀 수 있습니다.",
+                                      numeric=tuple(c for c in numeric if c != "방식")))
     except Exception as error:
         st.caption(f"서비스별 표를 만들지 못했습니다: {error}")
     with st.expander("자세한 평가 보기: 혼동 행렬, 방식과 K값 비교, 날짜별 그래프"):
@@ -964,7 +1020,8 @@ def settings_services():
                                 help="점검 중인 서비스처럼 경보를 받고 싶지 않을 때 씁니다")
         if st.button("저장", type="primary", key="setting_save"):
             try:
-                store().put_state("service_setting", target, {"k": None if use_default else float(own_k), "muted": bool(muted_now)})
+                store().put_state("service_setting", target, {"k": None if use_default else float(own_k), "muted": bool(muted_now),
+                                                              "method": saved_setting.get("method")})
                 service_settings.clear()
                 st.success(f"{target}의 기준을 저장했습니다.")
                 st.rerun()

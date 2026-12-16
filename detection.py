@@ -57,6 +57,16 @@ def make_baseline(train, method, metrics):
     return center, spread
 
 
+def mix_baseline(center, spread, overrides):
+    """일부 서비스만 다른 방식의 기준을 쓰도록 합침. overrides: {서비스: (center, spread)}"""
+    center, spread = center.copy(), spread.copy()
+    for service, (other_center, other_spread) in overrides.items():
+        if service in center.index and service in other_center.index:
+            center.loc[service] = other_center.loc[service]
+            spread.loc[service] = other_spread.loc[service]
+    return center, spread
+
+
 def detect(df, center, spread, k, metrics, k_by_service=None):
     """지표별로 기준을 넘는지 판단. over_<지표>, upper_<지표>, z_<지표>, pred 컬럼 추가.
 
@@ -94,15 +104,19 @@ def evaluate(actual, pred):
             "오탐 수": fp, "미탐 수": fn, "정탐 수": tp, "정상 판정 수": tn}
 
 
-def per_service(test, center, spread, k, metrics, k_by_service=None, labels=None):
-    """서비스별 탐지 기준(평소 값, 상한)과 그 서비스만 따로 본 성능."""
+def per_service(test, center, spread, k, metrics, k_by_service=None, labels=None, methods=None):
+    """서비스별 탐지 기준(평소 값, 상한)과 그 서비스만 따로 본 성능. methods: {서비스: 방식 이름}"""
     labels = labels or {}
     k_by_service = k_by_service or {}
+    methods = methods or {}
     detected = detect(test, center, spread, k, metrics, k_by_service)
     rows = []
     for service, group in detected.groupby("service"):
         own_k = float(k_by_service.get(service) or k)
-        row = {"서비스": service, "K": f"{own_k:g}" + (" (따로 지정)" if k_by_service.get(service) else "")}
+        row = {"서비스": service}
+        if methods:
+            row["방식"] = methods.get(service, "")
+        row["K"] = f"{own_k:g}" + (" (따로 지정)" if k_by_service.get(service) else "")
         for m in metrics:
             name = labels.get(m, m)
             c, s = float(center[m].get(service, float("nan"))), float(spread[m].get(service, float("nan")))
